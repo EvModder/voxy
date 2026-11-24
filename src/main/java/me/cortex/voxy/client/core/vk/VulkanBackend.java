@@ -31,7 +31,9 @@ public final class VulkanBackend {
     public static synchronized boolean isSupported() {
         if (supported == null) {
             try {
+                // Both bindings ship with Minecraft, not with Voxy.
                 Class.forName("org.lwjgl.vulkan.VK10");
+                Class.forName("org.lwjgl.util.shaderc.Shaderc");
                 var host = MinecraftVkHost.get();
                 if (host == null) {
                     supported = false;
@@ -44,7 +46,9 @@ public final class VulkanBackend {
                 }
             } catch (Throwable t) {
                 supported = false;
-                unsupportedReason = t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
+                unsupportedReason = t instanceof ClassNotFoundException || t instanceof LinkageError
+                        ? "this launcher's LWJGL lacks the binding Minecraft normally ships: " + t.getMessage()
+                        : t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage();
                 Logger.info("Voxy Vulkan backend unavailable: " + unsupportedReason);
             }
         }
