@@ -31,6 +31,7 @@ public class VkSSAO {
     private final VkFrameCtx ctx;
     private final VkUploadStream uploadStream;
 
+    private final boolean shadesTerrain = SSAO.shadesTerrain();
     private final boolean isBetterSSAO;
     private final int spp;
     private final VkShaderPipeline pipeline;
@@ -43,7 +44,7 @@ public class VkSSAO {
         this.ctx = ctx;
         this.uploadStream = uploadStream;
 
-        mode = resolveAuto(ctx, mode);
+        mode = this.shadesTerrain ? resolveAuto(ctx, mode) : SSAO.SSAOMode.BASIC;
         this.isBetterSSAO = mode != SSAO.SSAOMode.BASIC;
         this.spp = switch (mode) {
             case BETTER -> 12;
@@ -52,6 +53,7 @@ public class VkSSAO {
         };
 
         var defs = VkShaderSource.defs().props(properties);
+        if (!this.shadesTerrain) defs.def("NO_AO");
         if (this.isBetterSSAO) {
             defs.def("BETTER_SSAO").def("SSAO_STEPS", this.spp).def("USE_GENERATED_SAMPLE_POINTS");
         }
@@ -178,7 +180,7 @@ public class VkSSAO {
     }
 
     public void addDebugInfo(List<String> debugLines) {
-        debugLines.add("SSAO(VK): " + (this.isBetterSSAO ? ("new (" + this.spp + " spp)") : "basic"));
+        debugLines.add("SSAO(VK): " + (!this.shadesTerrain ? "off (Smooth Lighting)" : this.isBetterSSAO ? ("new (" + this.spp + " spp)") : "basic"));
     }
 
     public void free() {

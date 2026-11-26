@@ -5,6 +5,7 @@ import me.cortex.voxy.client.core.gl.GlTexture;
 import me.cortex.voxy.client.core.gl.shader.Shader;
 import me.cortex.voxy.client.core.gl.shader.ShaderType;
 import me.cortex.voxy.client.core.rendering.Viewport;
+import net.minecraft.client.Minecraft;
 import org.joml.Matrix4f;
 import org.lwjgl.system.MemoryStack;
 
@@ -29,8 +30,13 @@ public class SSAO {
         BEST
     }
 
+    // Vanilla draws flat, unshaded faces with Smooth Lighting off, so LoDs must not be shaded either.
+    public static boolean shadesTerrain() {
+        return Minecraft.getInstance().options.ambientOcclusion().get();
+    }
+
     public static SSAO createSSAO(RenderProperties properties, SSAOMode mode) {
-        if (mode == SSAOMode.BASIC) {
+        if (mode == SSAOMode.BASIC || !shadesTerrain()) {
             return new SSAO(properties);
         } else if (mode == SSAOMode.BETTER) {
             return new SSAO(properties, true, 12);
@@ -58,6 +64,7 @@ public class SSAO {
     }
 
     private final Shader ssaoCompute;
+    private final boolean shadesTerrain = shadesTerrain();
     private final boolean isBetterSSAO;
     private final int spp;
 
@@ -69,6 +76,7 @@ public class SSAO {
     public SSAO(RenderProperties properties, boolean betterSSAO, int samples) {
         var builder = Shader.make()
                 .apply(properties::apply)
+                .defineIf("NO_AO", !this.shadesTerrain)
                 .add(ShaderType.COMPUTE, "voxy:post/ssao.comp");
 
         this.spp = samples;
@@ -135,7 +143,7 @@ public class SSAO {
                 nglUniformMatrix4fv(6, 1, false, ptr);//MV (the normal matrix)
                 viewport.vanillaProjection.invert(scratch).getToAddress(ptr);
                 nglUniformMatrix4fv(7, 1, false, ptr);//sourceInvProj
-            } else {
+            } else if (this.shadesTerrain) {// Unused uniforms are inactive
                 viewport.MVP.getToAddress(ptr);
                 nglUniformMatrix4fv(3, 1, false, ptr);//MVP
                 viewport.MVP.invert(scratch).getToAddress(ptr);
@@ -170,6 +178,6 @@ public class SSAO {
     }
 
     public void addDebugInfo(List<String> debugLines) {
-        debugLines.add("SSAO: "+(this.isBetterSSAO?("new ("+this.spp+" spp)"):"basic"));
+        debugLines.add("SSAO: "+(!this.shadesTerrain?"off (Smooth Lighting)":this.isBetterSSAO?("new ("+this.spp+" spp)"):"basic"));
     }
 }

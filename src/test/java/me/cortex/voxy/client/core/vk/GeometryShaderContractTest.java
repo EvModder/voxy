@@ -52,6 +52,16 @@ class GeometryShaderContractTest {
     }
 
     @Test
+    void ssaoCompilesWithAndWithoutShading() {
+        var properties = new me.cortex.voxy.client.core.RenderProperties(true, true, false);
+        for (boolean shaded : new boolean[]{true, false}) {
+            var source = VkShaderSource.load("voxy:post/ssao.comp",
+                    VkShaderSource.defs().props(properties).defIf("NO_AO", !shaded).build());
+            assertTrue(ShadercCompiler.compile(source, ShaderType.COMPUTE, "ssao").remaining() > 20);
+        }
+    }
+
+    @Test
     void cullingOffsetMatchesTheExpandedTerrainIndexBuffer() {
         var source = VkShaderSource.load("voxy:lod/gl46/prep.comp", VkShaderSource.defs()
                 .def("CUBE_INDEX_OFFSET", SharedIndexBuffer.CUBE_INDEX_OFFSET).build());
