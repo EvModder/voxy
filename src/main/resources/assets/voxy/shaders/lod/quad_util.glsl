@@ -32,6 +32,8 @@ struct QuadData {
     vec3 basePoint;
     vec2 quadSizeAddin;
     vec2 uvCorner;
+    //Translucent faces are not selected per section like opaque ones, so each quad is tested here
+    bool facesAway;
 };
 
 uint makeQuadFlags(uint faceData, uint modelId, ivec2 quadSize, const in BlockModel model, uint face) {
@@ -148,6 +150,14 @@ void setupQuad(out QuadData quad, const in Quad rawQuad, uvec2 sPos, bool genera
     quad.quadSizeAddin = faceSize.yw + quadSize - 1;
     #endif
     quad.uvCorner = faceSize.xz;
+
+    //Like vanilla, only fluid surfaces are visible from behind
+    quad.facesAway = false;
+    if (modelIsTranslucent(model) && !modelIsFluid(model)) {
+        vec3 fromCamera = quad.basePoint - cameraSubPos;
+        float alongNormal = quad.axis == 0u ? fromCamera.y : (quad.axis == 1u ? fromCamera.z : fromCamera.x);
+        quad.facesAway = (face&1u) != 0u ? alongNormal > 0.0f : alongNormal < 0.0f;
+    }
 }
 
 vec4 getQuadCornerPos(in QuadData quad, uint cornerId) {

@@ -71,6 +71,10 @@ void main() {
     #endif
     #endif
     (getQuadCornerPos(quad, cornerId));
+    if (quad.facesAway) {
+        //Collapse the quad: no fragments, so no double layer through glass
+        gl_Position = vec4(-2.0f, -2.0f, -2.0f, 1.0f);
+    }
 
 
     #ifndef USE_NV_BARRY

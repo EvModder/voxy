@@ -20,6 +20,7 @@ A fork of [MCRcortex/voxy](https://github.com/MCRcortex/voxy) for Minecraft 26.2
 - Adds server name and proxy aliasing for stable shared storage of LoDs.
 - Renders beacon beams in Voxy's distant terrain.
 - Adds keybinds that pause chunk ingest or rendering until you disconnect.
+- Draws glass and other non-fluid translucent LoD faces from the front only, as vanilla does.
 - Builds every push as a 90-day artifact and retains the [latest successful build](https://github.com/EvModder/voxy/releases/download/latest-build/voxy-latest.jar).
 
 Voxy generates `.voxy/server_aliases.json` on first use.<br>
