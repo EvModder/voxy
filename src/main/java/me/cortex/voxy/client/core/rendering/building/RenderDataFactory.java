@@ -75,6 +75,17 @@ public class RenderDataFactory {
         //Note x, z are in top right
         @Override
         protected void emitQuad(int x, int z, int length, int width, long data) {
+            int sameNeighbours = (int) (data>>3)&63;//Only set on models whose textures connect
+            if (sameNeighbours != 0) {
+                int[] variants = RenderDataFactory.this.modelMan._unsafeConnectedVariants()[(int) (data>>26)&0xFFFF];
+                if (variants != null) {//The table is published without locks
+                    int variant = variants[sameNeighbours];
+                    long variantMeta = RenderDataFactory.this.modelMan.getModelMetadataFromClientId(variant);
+                    //A side that connects all round can bake to nothing
+                    if (!ModelQueries.faceExists(variantMeta, (this.axis<<1)|((int) data&1))) return;
+                    data = (data&~(0xFFFFL<<26)) | (Integer.toUnsignedLong(variant)<<26);
+                }
+            }
             if (VERIFY_MESHING) {
                 if (length<1||length>16) {
                     throw new IllegalStateException("length out of bounds: " + length);
@@ -191,6 +202,8 @@ public class RenderDataFactory {
         }
     }
 
+    private boolean sectionConnects;
+
     private final Mesher blockMesher = new Mesher();
     private final Mesher seondaryblockMesher = new Mesher();//Used for dual non-opaque geometry
 
@@ -232,6 +245,7 @@ public class RenderDataFactory {
         long notEmpty = 0;
         long pureFluid = 0;
         long partialFluid = 0;
+        long anyMetadata = 0;
 
         int neighborAcquireMskAndFlags = 0;//-+x, -+z, -+y
         int i = 0;
@@ -259,6 +273,7 @@ public class RenderDataFactory {
 
                         sectionData[i2] = packPartialQuadData(modelId, block, modelMetadata);
                         sectionData[i2 + 1] = modelMetadata;
+                        anyMetadata |= modelMetadata;
 
                         notEmpty |= 1L << j;
                         opaque |= ModelQueries._isFullyOpaque(modelMetadata)<<j;
@@ -286,6 +301,7 @@ public class RenderDataFactory {
 
             }
         }
+        this.sectionConnects = (anyMetadata&ModelQueries.CONNECTS) != 0;
         return neighborAcquireMskAndFlags;
     }
 
@@ -382,6 +398,33 @@ public class RenderDataFactory {
                 }
             }
             sec.release(WorldSection.RELEASE_HINT_POSSIBLE_REUSE);
+        }
+    }
+
+    private static long sameBlock(int blockId, long neighbor) {
+        return Mapper.getBlockId(neighbor) == blockId ? 1 : 0;
+    }
+
+    private static final long SAME_NEIGHBOURS = 63L<<3;
+
+    //Tags each voxel whose textures connect with the sides holding the same block (bit = face), in the spare low
+    // bits of its quad data. Equal tags still merge, and emitQuad swaps in the matching model. A fluid that takes
+    // over the quad drops the tag.
+    private void tagConnectedNeighbors(long[] raw, int acquiredMsk) {
+        final var sectionData = this.sectionData;
+        final var faces = this.neighboringFaces;
+        for (int i = 0; i < 32*32*32; i++) {
+            if ((sectionData[i*2+1]&ModelQueries.CONNECTS) == 0) continue;
+            int id = Mapper.getBlockId(raw[i]);
+            int x = i&31, z = (i>>5)&31, y = i>>10;
+            //A face that was not acquired holds another section's data
+            long same = sameBlock(id, y!=0 ? raw[i-1024] : (acquiredMsk&4)!=0 ? faces[32*32*2+(i&1023)] : 0);
+            same |= sameBlock(id, y!=31 ? raw[i+1024] : (acquiredMsk&8)!=0 ? faces[32*32*3+(i&1023)] : 0)<<1;
+            same |= sameBlock(id, z!=0 ? raw[i-32] : (acquiredMsk&16)!=0 ? faces[32*32*4+(y<<5|x)] : 0)<<2;
+            same |= sameBlock(id, z!=31 ? raw[i+32] : (acquiredMsk&32)!=0 ? faces[32*32*5+(y<<5|x)] : 0)<<3;
+            same |= sameBlock(id, x!=0 ? raw[i-1] : (acquiredMsk&1)!=0 ? faces[i>>5] : 0)<<4;
+            same |= sameBlock(id, x!=31 ? raw[i+1] : (acquiredMsk&2)!=0 ? faces[32*32+(i>>5)] : 0)<<5;
+            sectionData[i*2] |= same<<3;
         }
     }
 
@@ -621,7 +664,7 @@ public class RenderDataFactory {
                         //If it isnt a fluid but contains one,
                         if (ModelQueries.containsFluid(Am)) {
                             int modelId = (int) ((A>>26)&0xFFFF);
-                            A &= ~(0xFFFFL<<26);
+                            A &= ~(0xFFFFL<<26 | SAME_NEIGHBOURS);
                             int fluidId = this.modelMan.getFluidClientStateId(modelId);
                             A |= Integer.toUnsignedLong(fluidId)<<26;
                             Am = this.modelMan.getModelMetadataFromClientId(fluidId);
@@ -688,7 +731,7 @@ public class RenderDataFactory {
 
                         if (ModelQueries.containsFluid(Am)) {
                             int modelId = (int) ((A>>26)&0xFFFF);
-                            A &= ~(0xFFFFL<<26);
+                            A &= ~(0xFFFFL<<26 | SAME_NEIGHBOURS);
                             int fluidId = this.modelMan.getFluidClientStateId(modelId);
                             A |= Integer.toUnsignedLong(fluidId)<<26;
                             Am = this.modelMan.getModelMetadataFromClientId(fluidId);
@@ -1241,7 +1284,7 @@ public class RenderDataFactory {
                         //TODO: check if must cull against next entries face
                         if (ModelQueries.containsFluid(Am)) {
                             int modelId = (int) ((A>>26)&0xFFFF);
-                            A &= ~(0xFFFFL<<26);
+                            A &= ~(0xFFFFL<<26 | SAME_NEIGHBOURS);
                             int fluidId = this.modelMan.getFluidClientStateId(modelId);
                             A |= Integer.toUnsignedLong(fluidId)<<26;
                             Am = this.modelMan.getModelMetadataFromClientId(fluidId);
@@ -1317,7 +1360,7 @@ public class RenderDataFactory {
 
                     if (ModelQueries.containsFluid(Am)) {
                         int modelId = (int) ((A>>26)&0xFFFF);
-                        A &= ~(0xFFFFL<<26);
+                        A &= ~(0xFFFFL<<26 | SAME_NEIGHBOURS);
                         int fluidId = this.modelMan.getFluidClientStateId(modelId);
                         A |= Integer.toUnsignedLong(fluidId)<<26;
                         Am = this.modelMan.getModelMetadataFromClientId(fluidId);
@@ -1384,7 +1427,7 @@ public class RenderDataFactory {
                     //TODO: check if must cull against next entries face
                     if (ModelQueries.containsFluid(Am)) {
                         int modelId = (int) ((A>>26)&0xFFFF);
-                        A &= ~(0xFFFFL<<26);
+                        A &= ~(0xFFFFL<<26 | SAME_NEIGHBOURS);
                         int fluidId = this.modelMan.getFluidClientStateId(modelId);
                         A |= Integer.toUnsignedLong(fluidId)<<26;
                         Am = this.modelMan.getModelMetadataFromClientId(fluidId);
@@ -1771,6 +1814,9 @@ public class RenderDataFactory {
         int flags = neighborMskAndFlags>>>6;
         if (CHECK_NEIGHBOR_FACE_OCCLUSION) {
             this.acquireNeighborData(section, neighborMsk);
+        }
+        if (this.sectionConnects) {
+            this.tagConnectedNeighbors(section._unsafeGetRawDataArray(), neighborMsk);
         }
 
         try {

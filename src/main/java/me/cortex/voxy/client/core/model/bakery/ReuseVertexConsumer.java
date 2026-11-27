@@ -3,9 +3,11 @@ package me.cortex.voxy.client.core.model.bakery;
 
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import me.cortex.voxy.common.util.MemoryBuffer;
+import net.fabricmc.fabric.api.client.renderer.v1.mesh.QuadView;
 import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.client.renderer.texture.MipmapStrategy;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.core.Direction;
 import org.lwjgl.system.MemoryUtil;
@@ -119,6 +121,22 @@ public final class ReuseVertexConsumer implements VertexConsumer {
             this.setUv(UVPair.unpackU(puv),UVPair.unpackV(puv));
 
             this.meta(metadata|this.globalOrMetadata);
+        }
+        return this;
+    }
+
+    // A quad emitted through the Fabric renderer API, as mods that change models per position do
+    public ReuseVertexConsumer quad(QuadView quad, TextureAtlasSprite sprite, boolean forceSolid) {
+        int meta = 0;
+        meta |= forceSolid?0:(quad.chunkLayer()!=ChunkSectionLayer.SOLID?1:0);//has discard
+        meta |= quad.tintIndex()!=-1?4:0;//has tinting
+        this.anyShaded |= quad.shadeDirectionOverride() == null;
+        this.anyDarkendTex |= sprite.contents().mipmapStrategy == MipmapStrategy.DARK_CUTOUT;
+        this.ensureCanPut();
+        for (int i = 0; i < 4; i++) {
+            this.addVertex(quad.x(i), quad.y(i), quad.z(i));
+            this.setUv(quad.u(i), quad.v(i));
+            this.meta(meta|this.globalOrMetadata);
         }
         return this;
     }

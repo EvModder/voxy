@@ -37,6 +37,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.IntStream;
 
 import static me.cortex.voxy.client.core.model.ModelStore.MODEL_SIZE;
 
@@ -58,9 +59,9 @@ public class ModelFactory {
 
     //TODO: replace the fluid BlockState with a client model id integer of the fluidState, requires looking up
     // the fluid state in the mipper
-    private record ModelEntry(ColourDepthTextureData down, ColourDepthTextureData up, ColourDepthTextureData north, ColourDepthTextureData south, ColourDepthTextureData west, ColourDepthTextureData east, int fluidBlockStateId, int tintingColour) {
-        public ModelEntry(ColourDepthTextureData[] textures, int fluidBlockStateId, int tintingColour) {
-            this(textures[0], textures[1], textures[2], textures[3], textures[4], textures[5], fluidBlockStateId, tintingColour);
+    private record ModelEntry(ColourDepthTextureData down, ColourDepthTextureData up, ColourDepthTextureData north, ColourDepthTextureData south, ColourDepthTextureData west, ColourDepthTextureData east, int fluidBlockStateId, int tintingColour, boolean connects) {
+        public ModelEntry(ColourDepthTextureData[] textures, int fluidBlockStateId, int tintingColour, boolean connects) {
+            this(textures[0], textures[1], textures[2], textures[3], textures[4], textures[5], fluidBlockStateId, tintingColour, connects);
         }
     }
 
@@ -99,6 +100,9 @@ public class ModelFactory {
     // this has an issue with scaffolding i believe tho, so maybe make it a probability to render??? idk
     private final long[] metadataCache;
     private final int[] fluidStateLUT;
+
+    //For a model whose textures connect: its look per set of sides holding the same block (bit = face), else null
+    private final int[][] connectedVariants = new int[1<<16][];
 
     //Provides a map from id -> model id as multiple ids might have the same internal model id
     private final int[] idMappings;
@@ -215,12 +219,13 @@ public class ModelFactory {
         }
     }
 
-    private boolean processModelResult() {
-        var bake = this.bakeQueue.poll();
-        if (bake == null) return false;
+    private record BakedTextures(ColourDepthTextureData[] textures, boolean isShaded, boolean hasDarkenedTextures, ChunkSectionLayer layer) {}
+
+    //faces: the faces to bake (bit = face), the rest are left null
+    private BakedTextures bake(BlockState state, int sameNeighbours, int faces) {
         ColourDepthTextureData[] textureData = new ColourDepthTextureData[6];
 
-        int flags = this.bakery2.renderToOutput(bake.state, this.bakeScratchBuffer, this.rasterUV);
+        int flags = this.bakery2.renderToOutput(state, this.bakeScratchBuffer, this.rasterUV, sameNeighbours, faces);
 
 
         {//Create texture data
@@ -228,6 +233,7 @@ public class ModelFactory {
             //long ptr = result.rawData.address;
             final int FACE_SIZE = MODEL_TEXTURE_SIZE * MODEL_TEXTURE_SIZE;
             for (int face = 0; face < 6; face++) {
+                if ((faces>>face&1) == 0) continue;
                 long faceDataPtr = ptr + (FACE_SIZE * 4) * face * 2;
                 int[] colour = new int[FACE_SIZE];
                 int[] depth = new int[FACE_SIZE];
@@ -255,16 +261,10 @@ public class ModelFactory {
         } else if ((flags&8)!=0) {
             layer = ChunkSectionLayer.CUTOUT;
         }
-        if (bake.state.is(BlockTags.LEAVES)) {
+        if (state.is(BlockTags.LEAVES)) {
             layer = ChunkSectionLayer.SOLID;
         }
-
-
-        var bakeResult = this.processTextureBakeResult(bake.blockId, bake.state, textureData, isShaded, hasDarkenedTextures, layer);
-        if (bakeResult!=null) {
-            this.uploadResults.add(bakeResult);
-        }
-        return !this.bakeQueue.isEmpty();
+        return new BakedTextures(textureData, isShaded, hasDarkenedTextures, layer);
     }
 
     private final ConcurrentLinkedDeque<Mapper.BiomeEntry> biomeQueue = new ConcurrentLinkedDeque<>();
@@ -348,18 +348,14 @@ public class ModelFactory {
         }
     }
 
-    private ModelBakeResultUpload processTextureBakeResult(int blockId, BlockState blockState, ColourDepthTextureData[] textureData, boolean isShaded, boolean darkenedTinting, ChunkSectionLayer layer) {
-        if (this.idMappings[blockId] != -1) {
-            //This should be impossible to reach as it means that multiple bakes for the same blockId happened and where inflight at the same time!
-            throw new IllegalStateException("Block id already added: " + blockId + " for state: " + blockState);
-        }
-
-        this.blockStatesInFlightLock.lock();
-        if (!this.blockStatesInFlight.contains(blockId)) {
-            this.blockStatesInFlightLock.unlock();
-            throw new IllegalStateException("processing a texture bake result but the block state was not in flight!!");
-        }
-        this.blockStatesInFlightLock.unlock();
+    //Returns the id of the model with these textures, creating it and queuing its upload if it is new.
+    // connects: baked among its neighbours, so it never shares an id with a model that ignores them
+    // variant: a connected look of the model created just before, whose biome colours it shares
+    private int createModel(BlockState blockState, BakedTextures baked, boolean connects, boolean variant) {
+        ColourDepthTextureData[] textureData = baked.textures;
+        boolean isShaded = baked.isShaded;
+        boolean darkenedTinting = baked.hasDarkenedTextures;
+        ChunkSectionLayer layer = baked.layer;
 
         //TODO: add thing for `blockState.hasEmissiveLighting()` and `blockState.getLuminance()`
 
@@ -390,19 +386,10 @@ public class ModelFactory {
 
         ModelEntry entry;
         {//Deduplicate same entries
-            entry = new ModelEntry(textureData, clientFluidStateId, isBiomeColourDependent||tintSources==null?-1:captureColourConstant(tintSources, blockState, DEFAULT_BIOME)|0xFF000000);
+            entry = new ModelEntry(textureData, clientFluidStateId, isBiomeColourDependent||tintSources==null?-1:captureColourConstant(tintSources, blockState, DEFAULT_BIOME)|0xFF000000, connects);
             int possibleDuplicate = this.modelTexture2id.getInt(entry);
             if (possibleDuplicate != -1) {//Duplicate found
-                this.idMappings[blockId] = possibleDuplicate;
-                modelId = possibleDuplicate;
-                //Remove from flight
-                this.blockStatesInFlightLock.lock();
-                if (!this.blockStatesInFlight.remove(blockId)) {
-                    this.blockStatesInFlightLock.unlock();
-                    throw new IllegalStateException();
-                }
-                this.blockStatesInFlightLock.unlock();
-                return null;
+                return possibleDuplicate;
             } else {//Not a duplicate so create a new entry
                 modelId = this.modelTexture2id.size();
                 //NOTE: we set the mapping at the very end so that race conditions with this and getMetadata dont occur
@@ -612,10 +599,10 @@ public class ModelFactory {
             MemoryUtil.memPutInt(uploadPtr, entry.tintingColour);
         } else {
             //Populate the list of biomes for the model state
-            int biomeIndex = this.modelsRequiringBiomeColours.size() * this.biomes.size();
+            int biomeIndex = (this.modelsRequiringBiomeColours.size() - (variant?1:0)) * this.biomes.size();
             MemoryUtil.memPutInt(uploadPtr, biomeIndex);
-            this.modelsRequiringBiomeColours.add(new ModelBlockStatePair(modelId, blockState));
-            if (!this.biomes.isEmpty()) {
+            if (!variant) this.modelsRequiringBiomeColours.add(new ModelBlockStatePair(modelId, blockState));
+            if (!variant && !this.biomes.isEmpty()) {
                 uploadResult.biomeUploadIndex = biomeIndex;
                 long clrUploadPtr = (uploadResult.biomeUpload = new MemoryBuffer(4L * this.biomes.size())).address;
                 for (var biome : this.biomes) {
@@ -645,6 +632,76 @@ public class ModelFactory {
 
         //glGenerateTextureMipmap(this.textures.id);
 
+        this.uploadResults.add(uploadResult);
+        return modelId;
+    }
+
+    //The four same-block sides (bit = face) in the plane of the faces along `axis` (0 = y, 1 = z, 2 = x), as 4 bits.
+    // A face only connects across those: the block behind it is hidden and the one in front hides the face
+    static int inPlane(int axis, int sameNeighbours) {
+        int below = (1<<(axis*2))-1;
+        return (sameNeighbours&below) | (sameNeighbours>>(axis*2+2))<<(axis*2);
+    }
+
+    //The reverse: those four sides alone
+    static int sidesInPlane(int axis, int combo) {
+        int below = (1<<(axis*2))-1;
+        return (combo&below) | (combo>>(axis*2))<<(axis*2+2);
+    }
+
+    //Each face as it looks when these sides (4 bits) of its plane hold the same block
+    private ColourDepthTextureData[] bakeAmong(BlockState state, int combo) {
+        var perAxis = IntStream.range(0, 3)
+                .mapToObj(axis -> this.bake(state, sidesInPlane(axis, combo), 3<<(axis*2)).textures)
+                .toArray(ColourDepthTextureData[][]::new);
+        return IntStream.range(0, 6).mapToObj(face -> perAxis[face>>1][face]).toArray(ColourDepthTextureData[]::new);
+    }
+
+    //Bakes the model's look for every set of sides that can hold the same block, unless it looks the same
+    // surrounded as alone. Must finish before the model is published, as meshing reads the table without locks
+    private void bakeConnectedVariants(BlockState state, int modelId, BakedTextures alone) {
+        var looks = new ColourDepthTextureData[16][];
+        looks[0] = alone.textures;
+        try {
+            looks[15] = this.bakeAmong(state, 15);
+            if (Arrays.equals(alone.textures, looks[15])) return;
+            IntStream.range(1, 15).forEach(combo -> looks[combo] = this.bakeAmong(state, combo));
+        } catch (RuntimeException | LinkageError e) {
+            this.bakery2.neighbourQueriesFailed(state, e);
+            return;
+        }
+        int[] variants = new int[64];
+        variants[0] = modelId;
+        //A loop, as model ids are handed out in creation order
+        for (int sameNeighbours = 1; sameNeighbours < 64; sameNeighbours++) {
+            final int sides = sameNeighbours;
+            var textures = IntStream.range(0, 6)
+                    .mapToObj(face -> looks[inPlane(face>>1, sides)][face])
+                    .toArray(ColourDepthTextureData[]::new);
+            variants[sameNeighbours] = this.createModel(state, new BakedTextures(textures, alone.isShaded, alone.hasDarkenedTextures, alone.layer), true, true);
+        }
+        this.connectedVariants[modelId] = variants;
+        this.metadataCache[modelId] |= ModelQueries.CONNECTS;
+    }
+
+    private boolean processModelResult() {
+        var bake = this.bakeQueue.poll();
+        if (bake == null) return false;
+        int blockId = bake.blockId;
+        if (this.idMappings[blockId] != -1) {
+            //This should be impossible to reach as it means that multiple bakes for the same blockId happened and where inflight at the same time!
+            throw new IllegalStateException("Block id already added: " + blockId + " for state: " + bake.state);
+        }
+
+        //Each connecting model takes up to 64 of the 65536 model ids; they get half
+        boolean connects = this.modelTexture2id.size() < 1<<15 && this.bakery2.modelQueriesNeighbours(bake.state);
+        var alone = this.bake(bake.state, connects?0:-1, 63);
+        int bakedBefore = this.modelTexture2id.size();
+        int modelId = this.createModel(bake.state, alone, connects, false);
+        if (connects && this.modelTexture2id.size() != bakedBefore) {//Only new models; a duplicate's variants are known
+            this.bakeConnectedVariants(bake.state, modelId, alone);
+        }
+
         //Set the mapping at the very end
         this.idMappings[blockId] = modelId;
 
@@ -654,8 +711,7 @@ public class ModelFactory {
             throw new IllegalStateException("processing a texture bake result but the block state was not in flight!!");
         }
         this.blockStatesInFlightLock.unlock();
-
-        return uploadResult;
+        return !this.bakeQueue.isEmpty();
     }
 
     private static int getBlockLightEmission(BlockState state) {
@@ -669,8 +725,8 @@ public class ModelFactory {
     private static final class BiomeUploadResult implements ResultUploader {
         private final MemoryBuffer biomeColourBuffer;
         private final MemoryBuffer modelBiomeIndexPairs;
-        private BiomeUploadResult(int biomes, int models) {
-            this.biomeColourBuffer = new MemoryBuffer(biomes*models*4);
+        private BiomeUploadResult(int biomes, int rows, int models) {
+            this.biomeColourBuffer = new MemoryBuffer(biomes*rows*4);
             this.modelBiomeIndexPairs = new MemoryBuffer(models*8);
         }
 
@@ -700,6 +756,12 @@ public class ModelFactory {
         }
     }
 
+    //The model and its connected variants, which all read one row of biome colours
+    private int[] coloursSharedBy(int model) {
+        int[] variants = this.connectedVariants[model];
+        return variants == null ? new int[]{model} : IntStream.of(variants).distinct().toArray();
+    }
+
     private BiomeUploadResult addBiome0(int id, Biome biome) {
         if (biome == null) {
             throw new IllegalStateException("Null biome");
@@ -719,7 +781,8 @@ public class ModelFactory {
 
         if (this.modelsRequiringBiomeColours.isEmpty()) return null;
 
-        var result = new BiomeUploadResult(this.biomes.size(), this.modelsRequiringBiomeColours.size());
+        var result = new BiomeUploadResult(this.biomes.size(), this.modelsRequiringBiomeColours.size(),
+                this.modelsRequiringBiomeColours.stream().mapToInt(entry -> this.coloursSharedBy(entry.model).length).sum());
 
         int i = 0;
         long modelUpPtr = result.modelBiomeIndexPairs.address;
@@ -730,7 +793,9 @@ public class ModelFactory {
             }
             //Populate the list of biomes for the model state
             int biomeIndex = (i++) * this.biomes.size();
-            MemoryUtil.memPutLong(modelUpPtr, Integer.toUnsignedLong(entry.model)|(Integer.toUnsignedLong(biomeIndex)<<32));modelUpPtr+=8;
+            for (int model : this.coloursSharedBy(entry.model)) {
+                MemoryUtil.memPutLong(modelUpPtr, Integer.toUnsignedLong(model)|(Integer.toUnsignedLong(biomeIndex)<<32));modelUpPtr+=8;
+            }
             long clrUploadPtr = result.biomeColourBuffer.address + biomeIndex * 4L;
             for (var biomeE : this.biomes) {
                 if (biomeE == null) {
@@ -899,6 +964,10 @@ public class ModelFactory {
 
     public int[] _unsafeRawAccess() {
         return this.idMappings;
+    }
+
+    public int[][] _unsafeConnectedVariants() {
+        return this.connectedVariants;
     }
 
     public int getModelId(int blockId) {

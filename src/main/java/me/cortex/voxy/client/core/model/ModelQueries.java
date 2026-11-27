@@ -74,6 +74,9 @@ public abstract class ModelQueries {
         return ((metadata>>(8*6+6))&1L);
     }
 
+    //The model's textures change with the sides that hold the same block
+    public static final long CONNECTS = 1L<<(8*6+11);
+
     public static long lightEmission(long meta) {
         return (meta>>(8*6+7))&0xFL;
     }

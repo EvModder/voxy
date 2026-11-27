@@ -3,7 +3,13 @@ package me.cortex.voxy.client.core.model.bakery;
 import com.mojang.renderpearl.api.GpuFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
 import me.cortex.voxy.client.core.model.ModelFactory;
+import me.cortex.voxy.common.Logger;
 import me.cortex.voxy.common.util.UnsafeUtil;
+import net.fabricmc.fabric.api.client.renderer.v1.Renderer;
+import net.fabricmc.fabric.api.client.renderer.v1.mesh.QuadEmitter;
+import net.fabricmc.fabric.api.client.renderer.v1.mesh.QuadView;
+import net.fabricmc.fabric.api.client.renderer.v1.sprite.FabricTextureAtlas;
+import net.fabricmc.fabric.api.client.renderer.v1.sprite.SpriteFinder;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
 import net.minecraft.client.renderer.block.FluidRenderer;
@@ -65,9 +71,128 @@ public class SoftwareModelTextureBakery {
         this.rasterizer.setSamplerTexture(texture, width, height);
     }
 
-    private void bakeBlockModel(BlockState state) {
+    /**
+     * The block alone or with copies of itself on chosen sides (bit = Direction's 3D data value). A diagonal
+     * position is filled when every side it lies along is, so a flat sheet or a solid volume has no inner corners.
+     */
+    private final class NeighbourLevel implements BlockAndTintGetter {
+        private BlockState state;
+        private int sameNeighbours;
+        private boolean queriedNeighbours;
+
+        private void set(BlockState state, int sameNeighbours) {
+            this.state = state;
+            this.sameNeighbours = sameNeighbours;
+            this.queriedNeighbours = false;
+        }
+
+        @Override
+        public BlockState getBlockState(BlockPos pos) {
+            int x = pos.getX(), y = pos.getY(), z = pos.getZ();
+            if ((x|y|z) == 0) return this.state;
+            this.queriedNeighbours = true;
+            if (Math.abs(x) > 1 || Math.abs(y) > 1 || Math.abs(z) > 1) return Blocks.AIR.defaultBlockState();
+            int along = (y<0?1:y>0?2:0) | (z<0?4:z>0?8:0) | (x<0?16:x>0?32:0);
+            return (this.sameNeighbours&along) == along ? this.state : Blocks.AIR.defaultBlockState();
+        }
+
+        @Override
+        public FluidState getFluidState(BlockPos pos) {
+            return this.getBlockState(pos).getFluidState();
+        }
+
+        @Override
+        public LevelLightEngine getLightEngine() {
+            return LevelLightEngine.EMPTY;
+        }
+
+        @Override
+        public int getBrightness(LightLayer type, BlockPos pos) {
+            return 0;
+        }
+
+        @Override
+        public CardinalLighting cardinalLighting() {
+            return CardinalLighting.DEFAULT;
+        }
+
+        @Override
+        public int getBlockTint(BlockPos pos, ColorResolver colorResolver) {
+            return -1;
+        }
+
+        @Nullable
+        @Override
+        public BlockEntity getBlockEntity(BlockPos pos) {
+            return null;
+        }
+
+        @Override
+        public int getHeight() {
+            return 0;
+        }
+
+        @Override
+        public int getMinY() {
+            return 0;
+        }
+    }
+
+    private final NeighbourLevel neighbourLevel = new NeighbourLevel();
+    private boolean forceSolid;
+    private SpriteFinder spriteFinder;
+    private QuadEmitter emitter;
+
+    private void acceptQuad(QuadView quad) {
+        (quad.chunkLayer()==ChunkSectionLayer.TRANSLUCENT?this.translucentVC:this.opaqueVC)
+                .quad(quad, this.spriteFinder.find(quad), this.forceSolid);
+    }
+
+    // Through the Fabric renderer API, the route by which mods vary a model with its surroundings
+    private void emitBlockModel(BlockState state, int sameNeighbours) {
+        if (this.emitter == null) {
+            var atlas = Minecraft.getInstance().getTextureManager().getTexture(Identifier.fromNamespaceAndPath("minecraft", "textures/atlas/blocks.png"));
+            this.spriteFinder = ((FabricTextureAtlas) atlas).spriteFinder();
+            this.emitter = Renderer.get().quadEmitter(this::acceptQuad);
+        }
+        this.neighbourLevel.set(state, sameNeighbours);
+        this.forceSolid = state.is(BlockTags.LEAVES);
+        Minecraft.getInstance().getModelManager().getBlockStateModelSet().get(state)
+                .emitQuads(this.emitter, this.neighbourLevel, BlockPos.ZERO, state, new SingleThreadedRandomSource(42L), direction->false);
+    }
+
+    private boolean neighbourQueriesFailed;
+
+    /** Turns connected textures off after a model failed among neighbours: blocks baked from now on keep their standalone look. */
+    public void neighbourQueriesFailed(BlockState state, Throwable e) {
+        this.neighbourQueriesFailed = true;
+        Logger.warn("Connected textures are off for LoDs: could not emit " + state + " through the Fabric renderer API", e);
+    }
+
+    /** Whether the block's model looks at the blocks around it, as connected textures do. */
+    public boolean modelQueriesNeighbours(BlockState state) {
+        if (this.neighbourQueriesFailed || state.getRenderShape() == RenderShape.INVISIBLE || state.getBlock() instanceof LiquidBlock) {
+            return false;
+        }
+        this.opaqueVC.reset();
+        this.translucentVC.reset();
+        try {
+            this.emitBlockModel(state, 0);
+            return this.neighbourLevel.queriedNeighbours;
+        } catch (RuntimeException | LinkageError e) {
+            // No renderer, or a model that needs a real level
+            this.neighbourQueriesFailed(state, e);
+            return false;
+        }
+    }
+
+    private void bakeBlockModel(BlockState state, int sameNeighbours) {
         if (state.getRenderShape() == RenderShape.INVISIBLE) {
             return;//Dont bake if invisible
+        }
+        if (sameNeighbours >= 0) {
+            this.emitBlockModel(state, sameNeighbours);
+            return;
         }
         var model = Minecraft.getInstance()
                 .getModelManager()
@@ -185,11 +310,9 @@ public class SoftwareModelTextureBakery {
     //The outputBuffer layout is different from the non software rasterized ModelTextureBakery
     // in this version the values are simply appended (0,0),(1,0),(2,0),(0,1),(1,1),(2,1)
 
-    public int renderToOutput(BlockState state, long outputBuffer) {
-        return renderToOutput(state, outputBuffer, false);
-    }
-
-    public int renderToOutput(BlockState state, long outputBuffer, boolean rasterAsUV) {
+    // sameNeighbours: -1 bakes the model alone; otherwise the sides holding the same block (see NeighbourLevel)
+    //faces: the faces of a block model to draw (bit = face)
+    public int renderToOutput(BlockState state, long outputBuffer, boolean rasterAsUV, int sameNeighbours, int faces) {
         MemoryUtil.memSet(outputBuffer,0,16*16*8*6);
 
 
@@ -211,13 +334,14 @@ public class SoftwareModelTextureBakery {
         if (isBlock) {
             this.opaqueVC.reset();
             this.translucentVC.reset();
-            this.bakeBlockModel(state);
+            this.bakeBlockModel(state, sameNeighbours);
             isAnyShaded |= this.opaqueVC.anyShaded|this.translucentVC.anyShaded;
             isAnyDarkend |= this.opaqueVC.anyDarkendTex|this.translucentVC.anyDarkendTex;
             anyTranslucent |= !this.translucentVC.isEmpty();
             anyDiscard |= this.opaqueVC.anyDiscard;
             if (!(this.opaqueVC.isEmpty()&&this.translucentVC.isEmpty())) {//only render if there... is shit to render
                 for (int i = 0; i < VIEWS.length; i++) {
+                    if ((faces>>i&1) == 0) continue;
                     this.rasterizer.setFaceCull(i==1||i==2||i==4);
                     this.rasterizer.clear();
                     this.rasterizer.setUVRaster(rasterAsUV);
@@ -255,6 +379,14 @@ public class SoftwareModelTextureBakery {
         }
 
         return (isAnyShaded?1:0)|(isAnyDarkend?2:0)|(anyTranslucent?4:0)|(anyDiscard?8:0);
+    }
+
+    public int renderToOutput(BlockState state, long outputBuffer, boolean rasterAsUV) {
+        return renderToOutput(state, outputBuffer, rasterAsUV, -1, 63);
+    }
+
+    public int renderToOutput(BlockState state, long outputBuffer) {
+        return renderToOutput(state, outputBuffer, false);
     }
 
 
