@@ -1,6 +1,7 @@
 package me.cortex.voxy.client.mixin.sodium;
 
 import me.cortex.voxy.client.ICheekyClientChunkCache;
+import me.cortex.voxy.client.IIngestTrackedChunk;
 import me.cortex.voxy.client.config.VoxyConfig;
 import me.cortex.voxy.client.core.IVoxyRenderSystemHolder;
 import me.cortex.voxy.client.core.util.IrisUtil;
@@ -19,6 +20,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.SectionPos;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LightLayer;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
 import org.spongepowered.asm.mixin.Final;
 import org.spongepowered.asm.mixin.Mixin;
@@ -57,6 +59,22 @@ public class MixinRenderSectionManager {
         }
     }
 
+    //Ingests a chunk unless it was already queued and has not changed since (see IIngestTrackedChunk)
+    @Unique
+    private static void voxy$ingestIfChanged(LevelChunk chunk) {
+        var tracked = (IIngestTrackedChunk) chunk;
+        if (!tracked.voxy$isIngested() && VoxelIngestService.tryAutoIngestChunk(chunk)) {
+            tracked.voxy$setIngested(true);
+        }
+    }
+
+    //Sodium rebuilds a section for every block or light change after the chunk loaded
+    @Inject(method = "scheduleRebuild", at = @At("HEAD"))
+    private void voxy$markChanged(int x, int y, int z, boolean important, CallbackInfo ci) {
+        var chunk = this.level.getChunkSource().getChunk(x, z, ChunkStatus.FULL, false);
+        if (chunk != null) ((IIngestTrackedChunk) chunk).voxy$setIngested(false);
+    }
+
     @Inject(method = "onChunkRemoved", at = @At("HEAD"))
     private void voxy$injectIngest(int x, int z, CallbackInfo ci) {
         //TODO: Am not quite sure if this is right
@@ -65,7 +83,7 @@ public class MixinRenderSectionManager {
             if (cccm != null) {
                 var chunk = cccm.voxy$cheekyGetChunk(x, z);
                 if (chunk != null) {
-                    VoxelIngestService.tryAutoIngestChunk(chunk);
+                    voxy$ingestIfChanged(chunk);
                 }
             }
         }
@@ -79,7 +97,7 @@ public class MixinRenderSectionManager {
             if (cccm != null) {
                 var chunk = cccm.getChunk(x, z, ChunkStatus.FULL, false);
                 if (chunk != null) {
-                    VoxelIngestService.tryAutoIngestChunk(chunk);
+                    voxy$ingestIfChanged(chunk);
                 }
             }
         }
