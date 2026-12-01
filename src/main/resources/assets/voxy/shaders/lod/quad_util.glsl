@@ -87,7 +87,7 @@ uvec3 makeRemainingAttributes(const in BlockModel model, const in Quad quad, uin
 
     //afak, these are the same variable in vanilla, (i.e. shaded == ao)
     bool isShaded = modelIsShaded(model);
-    bool hasAO = isShaded;
+    bool hasAO = isShaded && !modelIsFluid(model);//Vanilla shades fluids by direction but never occludes them
 
     vec4 tinting = getLighting(lighting);
 

@@ -360,7 +360,7 @@ public class SoftwareModelTextureBakery {
                 this.translucentVC.reset();
                 this.bakeFluidState(state, i);
                 if (this.opaqueVC.isEmpty()&&this.translucentVC.isEmpty()) continue;
-                isAnyShaded |= this.opaqueVC.anyShaded|this.translucentVC.anyShaded;
+                isAnyShaded = true;//Vanilla shades every fluid face by direction
                 isAnyDarkend |= this.opaqueVC.anyDarkendTex|this.translucentVC.anyDarkendTex;
                 anyTranslucent |= !this.translucentVC.isEmpty();
                 anyDiscard |= this.opaqueVC.anyDiscard;

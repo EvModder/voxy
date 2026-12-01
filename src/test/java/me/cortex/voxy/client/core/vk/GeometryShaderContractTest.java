@@ -43,6 +43,7 @@ class GeometryShaderContractTest {
                 .def("NO_SHADE_FACE_TINT", 1.0f).def("UP_FACE_TINT", 1.0f).def("DOWN_FACE_TINT", 0.5f)
                 .def("Z_AXIS_FACE_TINT", 0.8f).def("X_AXIS_FACE_TINT", 0.6f).build());
         assertTrue(vertex.contains("modelIsTranslucent(model) && !modelIsFluid(model)"));
+        assertTrue(vertex.contains("hasAO = isShaded && !modelIsFluid(model)"));
         assertTrue(ShadercCompiler.compile(vertex, ShaderType.VERTEX, "terrain").remaining() > 20);
         for (boolean translucent : new boolean[]{false, true}) {
             var fragment = VkShaderSource.load("voxy:lod/gl46/quads.frag",
