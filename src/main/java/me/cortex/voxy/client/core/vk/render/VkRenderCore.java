@@ -225,7 +225,7 @@ public class VkRenderCore {
             //7. dynamic CPU work (uploads recycled, model baking, render distance tracking)
             this.uploadStream.tick();
             this.renderDistanceTracker.setCenterAndProcess(viewport.cameraX, viewport.cameraZ);
-            this.modelService.tick(900_000);
+            this.modelService.tick();
         } finally {
             this.frameCtx.endFrame();
             this.frameCtx.pollRetired();
