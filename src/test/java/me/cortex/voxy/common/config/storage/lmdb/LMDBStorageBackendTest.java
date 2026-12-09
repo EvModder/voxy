@@ -184,6 +184,34 @@ final class LMDBStorageBackendTest {
     }
 
     @Test
+    void mapSizeDoesNotRunAwayAcrossSessions() throws Exception {
+        // Each session opens with a configured map size smaller than the data already stored, so LMDB
+        // clamps the live map to the used size and the first write hits MDB_MAP_FULL. Growth must be
+        // based on the live map, not by re-doubling the (ever increasing) size persisted in the meta page.
+        Path database = this.temporaryDirectory.resolve("sessions.lmdb");
+        var payload = new MemoryBuffer(64 << 10);
+        long key = 0;
+        long largestMapSize = 0;
+        try {
+            for (int session = 0; session < 12; session++) {
+                try (var backend = new CloseableBackend(database, SMALL_MAP_SIZE)) {
+                    for (int i = 0; i < 8; i++) {
+                        backend.backend.setSectionData(key++, payload);
+                    }
+                    largestMapSize = Math.max(largestMapSize, backend.backend.getMapSize());
+                }
+            }
+        } finally {
+            payload.free();
+        }
+        long usedBytes = Files.size(database.resolve("data.mdb"));
+        // Growth adds at least 1 GiB, so a single legitimate grow can exceed the data size; allow a couple of them.
+        long limit = Math.max(4 * usedBytes, 2L << 30);
+        assertTrue(largestMapSize <= limit,
+                "LMDB map grew to " + largestMapSize + " bytes for " + usedBytes + " bytes of data (limit " + limit + ")");
+    }
+
+    @Test
     void committedWritesSurviveAbruptProcessExit() throws Exception {
         Path database = this.temporaryDirectory.resolve("abrupt-exit.lmdb");
         Process process = startWorker(database, "abrupt", 0);

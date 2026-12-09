@@ -48,6 +48,9 @@ public final class LMDBStorageBackend extends StorageBackend {
     private static final int NEXT_BIOME_ID_KEY = 3;
     private static final long DEFAULT_MAP_SIZE_BYTES = 16L << 30;
     private static final long MINIMUM_MAP_GROWTH_BYTES = 1L << 30;
+    // x86-64 Linux gives a process 128 TiB of virtual address space; asking LMDB to map anything close to
+    // that fails with ENOMEM after it has already unmapped the old region, which leaves the environment unusable
+    private static final long MAXIMUM_MAP_SIZE_BYTES = 16L << 40;
     public static final String DEFAULT_DIRECTORY_NAME = "voxy-lmdb";
     private static final Object ENVIRONMENT_REGISTRY_LOCK = new Object();
     private static final Map<Path, SharedEnvironment> OPEN_ENVIRONMENTS = new HashMap<>();
@@ -593,6 +596,8 @@ public final class LMDBStorageBackend extends StorageBackend {
 
     private static final class LMDBFailure extends RuntimeException {
         private final int status;
+        // Live map size of the environment when an MDB_MAP_FULL was raised, or -1 if unknown
+        private long mapSizeAtFailure = -1;
 
         private LMDBFailure(int status) {
             super("LMDB error " + status + ": " + mdb_strerror(status));
@@ -616,6 +621,8 @@ public final class LMDBStorageBackend extends StorageBackend {
         private int metadataDatabase;
         private int references = 1;
         private boolean closed;
+        // Set when LMDB failed to remap during a resize; the old mapping is gone, so any further access would crash
+        private volatile Throwable mapFailure;
 
         private SharedEnvironment(Path path, long initialMapSizeBytes) {
             this.path = path;
@@ -798,7 +805,7 @@ public final class LMDBStorageBackend extends StorageBackend {
                     if (failure.status == MDB_MAP_RESIZED) {
                         refreshMapSize();
                     } else if (!readOnly && failure.status == MDB_MAP_FULL) {
-                        growMap();
+                        growMap(failure.mapSizeAtFailure);
                     } else {
                         throw failure;
                     }
@@ -814,6 +821,7 @@ public final class LMDBStorageBackend extends StorageBackend {
                 if (this.closed) {
                     throw new IllegalStateException("LMDB Voxy environment is closed");
                 }
+                ensureMapped();
                 var transactionPointer = stack.mallocPointer(1);
                 check(mdb_txn_begin(this.handle, 0, readOnly ? MDB_RDONLY : 0, transactionPointer));
                 transaction = transactionPointer.get(0);
@@ -831,9 +839,24 @@ public final class LMDBStorageBackend extends StorageBackend {
                 if (transaction != 0) {
                     mdb_txn_abort(transaction);
                 }
+                if (throwable instanceof LMDBFailure failure && failure.status == MDB_MAP_FULL) {
+                    // Still under the read lock, so no resize can have happened since this transaction ran out of space
+                    try {
+                        failure.mapSizeAtFailure = readMapSize();
+                    } catch (RuntimeException infoFailure) {
+                        failure.addSuppressed(infoFailure);
+                    }
+                }
                 throw throwable;
             } finally {
                 lock.unlock();
+            }
+        }
+
+        private void ensureMapped() {
+            Throwable failure = this.mapFailure;
+            if (failure != null) {
+                throw new IllegalStateException("LMDB Voxy environment is unusable after a failed map resize", failure);
             }
         }
 
@@ -844,16 +867,29 @@ public final class LMDBStorageBackend extends StorageBackend {
             resizeMap(currentSize -> Math.max(currentSize, minimumSize));
         }
 
-        private void growMap() {
-            resizeMap(currentSize -> Math.max(Math.multiplyExact(currentSize, 2),
-                    Math.addExact(currentSize, MINIMUM_MAP_GROWTH_BYTES)));
+
+         /** Grows the map after a write transaction failed with MDB_MAP_FULL while the live map was {@code mapSizeAtFailure} bytes**/
+        private void growMap(long mapSizeAtFailure) {
+            resizeMap(currentSize -> {
+                if (mapSizeAtFailure >= 0 && currentSize > mapSizeAtFailure) {
+                    return currentSize;
+                }
+                if (currentSize >= MAXIMUM_MAP_SIZE_BYTES) {
+                    throw new IllegalStateException("Voxy LMDB storage is full: map size " + currentSize
+                            + " bytes has reached the maximum of " + MAXIMUM_MAP_SIZE_BYTES + " bytes");
+                }
+                long grownSize = currentSize > MAXIMUM_MAP_SIZE_BYTES / 2 ? MAXIMUM_MAP_SIZE_BYTES
+                        : Math.max(currentSize * 2, currentSize + MINIMUM_MAP_GROWTH_BYTES);
+                return Math.min(grownSize, MAXIMUM_MAP_SIZE_BYTES);
+            });
         }
 
         private void refreshMapSize() {
             ReentrantReadWriteLock.WriteLock lock = this.transactionLock.writeLock();
             lock.lock();
             try {
-                check(mdb_env_set_mapsize(this.handle, 0));
+                ensureMapped();
+                setMapSize(0);
             } finally {
                 lock.unlock();
             }
@@ -863,19 +899,34 @@ public final class LMDBStorageBackend extends StorageBackend {
             ReentrantReadWriteLock.WriteLock lock = this.transactionLock.writeLock();
             lock.lock();
             try (FileLock ignored = this.resizeLockChannel.lock()) {
-                check(mdb_env_set_mapsize(this.handle, 0));
+                ensureMapped();
+                long liveSize = readMapSize();
+                setMapSize(0);
                 long currentSize = readMapSize();
+                if (currentSize > liveSize) {
+                    Logger.info("Adopted shared Voxy LMDB map size " + currentSize + " bytes (was mapping " + liveSize + ")");
+                }
                 long requestedSize = targetSize.applyAsLong(currentSize);
                 if (requestedSize > currentSize) {
-                    check(mdb_env_set_mapsize(this.handle, requestedSize));
+                    setMapSize(requestedSize);
                     Logger.info("Grew shared Voxy LMDB map from " + currentSize + " to " + requestedSize + " bytes");
                 }
-            } catch (LMDBFailure failure) {
+            } catch (LMDBFailure | IllegalStateException failure) {
                 throw failure;
             } catch (Exception exception) {
                 throw new RuntimeException("Unable to resize shared Voxy LMDB storage", exception);
             } finally {
                 lock.unlock();
+            }
+        }
+
+        // Must hold the write lock. A failed remap leaves LMDB without a mapping
+        private void setMapSize(long size) {
+            int status = mdb_env_set_mapsize(this.handle, size);
+            if (status != MDB_SUCCESS) {
+                LMDBFailure failure = new LMDBFailure(status);
+                this.mapFailure = failure;
+                throw failure;
             }
         }
 
@@ -904,6 +955,7 @@ public final class LMDBStorageBackend extends StorageBackend {
                 if (this.closed) {
                     throw new IllegalStateException("LMDB Voxy environment is closed");
                 }
+                ensureMapped();
                 check(mdb_env_sync(this.handle, true));
             } finally {
                 lock.unlock();
@@ -919,10 +971,12 @@ public final class LMDBStorageBackend extends StorageBackend {
                 }
                 this.closed = true;
                 RuntimeException failure = null;
-                try {
-                    check(mdb_env_sync(this.handle, true));
-                } catch (RuntimeException exception) {
-                    failure = exception;
+                if (this.mapFailure == null) {
+                    try {
+                        check(mdb_env_sync(this.handle, true));
+                    } catch (RuntimeException exception) {
+                        failure = exception;
+                    }
                 }
                 mdb_dbi_close(this.handle, this.sectionDatabase);
                 mdb_dbi_close(this.handle, this.idMappingDatabase);
