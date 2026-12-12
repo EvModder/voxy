@@ -43,7 +43,8 @@
     "sodium.MixinVisibleChunkCollector",
     "vk.AccessorVulkanCommandEncoder",
     "vk.MixinSodiumOpaqueVkFrame",
-    "vk.MixinVulkanDevice"
+    "vk.MixinVulkanDevice",
+    "vk.MixinVulkanFeatureSets"
   ],
   "injectors": {
     "defaultRequire": 1

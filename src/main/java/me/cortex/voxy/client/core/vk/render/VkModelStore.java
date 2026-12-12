@@ -10,8 +10,7 @@ import me.cortex.voxy.client.core.vk.VkImage2D;
 import me.cortex.voxy.client.core.vk.VkUploadStream;
 import me.cortex.voxy.common.util.MemoryBuffer;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.texture.TextureAtlas;
-import net.minecraft.resources.Identifier;
+import net.minecraft.data.AtlasIds;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.VkBufferImageCopy;
@@ -53,9 +52,7 @@ public class VkModelStore implements IModelStore {
         ctx.flushImmediate();
 
         //Like the GL sampler, follow the Mipmap Levels option so LoDs match the normal chunks beside them
-        int maxMipLevel = Math.min(ModelFactory.LAYERS - 1, ((TextureAtlas) Minecraft.getInstance().getTextureManager()
-                .getTexture(Identifier.fromNamespaceAndPath("minecraft", "textures/atlas/blocks.png")))
-                .maxMipLevel);
+        int maxMipLevel = Math.min(ModelFactory.LAYERS - 1, Minecraft.getInstance().getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS).maxMipLevel);
 
         try (MemoryStack stack = stackPush()) {
             //Mirror the GL sampler: nearest mag, nearest-within-mip + linear-between-mips min

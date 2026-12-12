@@ -6,10 +6,13 @@ import com.google.gson.TypeAdapter;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonWriter;
 import me.cortex.voxy.common.world.WorldEngine;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.Identifier;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.dimension.DimensionType;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
@@ -28,6 +31,19 @@ public class WorldIdentifier {
     private final transient long hashCode;
     @Nullable transient WeakReference<WorldEngine> cachedEngineObject;
 
+    private static volatile MinecraftServer hostedServer;
+
+    public static void trackHostedServer() {
+        ServerLifecycleEvents.SERVER_STARTING.register(server -> hostedServer = server);
+        ServerLifecycleEvents.SERVER_STOPPED.register(server -> hostedServer = null);
+    }
+
+    //Remote servers no longer send the biome seed in 26.4.
+    public static long hostedBiomeSeed() {
+        var server = hostedServer;
+        return server == null ? 0 : BiomeManager.obfuscateSeed(server.getWorldGenSettings().options().seed());
+    }
+
     public WorldIdentifier(@NotNull ResourceKey<Level> key, long biomeSeed, @Nullable ResourceKey<DimensionType> dimension) {
         if (key == null) {
             throw new IllegalStateException("Key cannot be null");
@@ -37,6 +53,11 @@ public class WorldIdentifier {
         this.biomeSeed = biomeSeed;
         this.dimension = dimension;
         this.hashCode = mixStafford13(registryKeyHashCode(key))^mixStafford13(registryKeyHashCode(dimension))^mixStafford13(biomeSeed);
+    }
+
+    //Empty lobby chunks must not erase terrain from the world sharing this key.
+    public boolean isSharedByName() {
+        return this.biomeSeed == 0;
     }
 
     @Override

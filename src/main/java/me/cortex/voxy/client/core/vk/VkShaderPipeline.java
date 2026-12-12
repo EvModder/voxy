@@ -15,8 +15,8 @@ import static org.lwjgl.vulkan.KHRPushDescriptor.vkCmdPushDescriptorSetKHR;
 import static org.lwjgl.vulkan.VK10.*;
 
 //Unified pipeline wrapper for the pure-VK path: an explicit binding table
-// (set 0, push descriptors — required by MC 26.2's own Vulkan backend, so
-// always present on an adopted device), an optional push-constant range, and
+// (set 0, push descriptors — VulkanContext refuses a device without them),
+// an optional push-constant range, and
 // either a compute stage or a vert+frag pair with dynamic rendering.
 //
 //Binding numbers mirror the (possibly remapped) layout(binding=N) declarations

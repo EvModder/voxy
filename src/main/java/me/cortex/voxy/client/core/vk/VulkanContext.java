@@ -50,6 +50,10 @@ public final class VulkanContext {
         this.device = host.device();
         this.queue = host.graphicsQueue();
         this.queueFamily = host.graphicsQueueFamily();
+        var capabilities = this.device.getCapabilities();
+        if (!capabilities.VK_KHR_dynamic_rendering || !capabilities.VK_KHR_push_descriptor) {
+            throw new IllegalStateException("Minecraft's Vulkan device has no dynamic rendering or push descriptors");
+        }
         this.hasDrawIndirectCount = queryDrawIndirectCount(this.physicalDevice);
         var subgroup = querySubgroupProperties(this.physicalDevice);
         this.subgroupProps = subgroup;

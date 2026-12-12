@@ -117,7 +117,7 @@ public class VoxelIngestService {
             gotLighting = true;
         }
 
-        if (allEmpty&&!gotLighting) {
+        if (allEmpty&&!gotLighting&&!WorldIdentifier.of(chunk.getLevel()).isSharedByName()) {
             //Special case all empty chunk columns, we need to clear it out
             i = chunk.getMinSectionY() - 1;
             for (var section : chunk.getSections()) {

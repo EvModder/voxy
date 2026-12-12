@@ -76,7 +76,8 @@ public final class DistantBeacons {
             for (long key : List.copyOf(world.beams.keySet())) {
                 var pos = BlockPos.of(key);
                 var chunk = ((ICheekyClientChunkCache) level.getChunkSource()).voxy$cheekyGetChunk(pos.getX() >> 4, pos.getZ() >> 4);
-                if (chunk != null && !chunk.getBlockState(pos).is(Blocks.BEACON)) world.update(key, null);
+                if (chunk != null && !chunk.getBlockState(pos).is(Blocks.BEACON)
+                        && !(id.isSharedByName() && chunk.isYSpaceEmpty(chunk.getMinY(), chunk.getMaxY()))) world.update(key, null);
             }
         }
         world.snapshot = List.copyOf(world.beams.values());

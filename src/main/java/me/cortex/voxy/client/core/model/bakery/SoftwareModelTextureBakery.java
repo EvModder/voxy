@@ -8,7 +8,6 @@ import me.cortex.voxy.common.util.UnsafeUtil;
 import net.fabricmc.fabric.api.client.renderer.v1.Renderer;
 import net.fabricmc.fabric.api.client.renderer.v1.mesh.QuadEmitter;
 import net.fabricmc.fabric.api.client.renderer.v1.mesh.QuadView;
-import net.fabricmc.fabric.api.client.renderer.v1.sprite.FabricTextureAtlas;
 import net.fabricmc.fabric.api.client.renderer.v1.sprite.SpriteFinder;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.block.BlockAndTintGetter;
@@ -17,7 +16,7 @@ import net.minecraft.client.renderer.block.dispatch.BlockStateModelPart;
 import net.minecraft.client.renderer.chunk.ChunkSectionLayer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
-import net.minecraft.resources.Identifier;
+import net.minecraft.data.AtlasIds;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.CardinalLighting;
 import net.minecraft.world.level.ColorResolver;
@@ -53,7 +52,7 @@ public class SoftwareModelTextureBakery {
     }
 
     public void setupTexture() {
-        var tex = Minecraft.getInstance().getTextureManager().getTexture(Identifier.fromNamespaceAndPath("minecraft", "textures/atlas/blocks.png")).getTexture();
+        var tex = Minecraft.getInstance().getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS).getTexture().texture();
         if (tex.getFormat() != GpuFormat.RGBA8_UNORM) {
             throw new IllegalStateException("Block atlas not rgba8: " + tex.getFormat());
         }
@@ -151,8 +150,7 @@ public class SoftwareModelTextureBakery {
     // Through the Fabric renderer API, the route by which mods vary a model with its surroundings
     private void emitBlockModel(BlockState state, int sameNeighbours) {
         if (this.emitter == null) {
-            var atlas = Minecraft.getInstance().getTextureManager().getTexture(Identifier.fromNamespaceAndPath("minecraft", "textures/atlas/blocks.png"));
-            this.spriteFinder = ((FabricTextureAtlas) atlas).spriteFinder();
+            this.spriteFinder = Minecraft.getInstance().getAtlasManager().getAtlasOrThrow(AtlasIds.BLOCKS).spriteFinder();
             this.emitter = Renderer.get().quadEmitter(this::acceptQuad);
         }
         this.neighbourLevel.set(state, sameNeighbours);
@@ -282,14 +280,17 @@ public class SoftwareModelTextureBakery {
             public int getMinY() {
                 return 0;
             }
-        }, BlockPos.ZERO, layer->{
-            if (layer == ChunkSectionLayer.TRANSLUCENT) return this.translucentVC;
+        }, BlockPos.ZERO, (layer, x, y, z, quad, tintColor, brightness, lightCoords)->{
+            if (layer == ChunkSectionLayer.TRANSLUCENT) {
+                this.translucentVC.quad(quad, x, y, z);
+                return;
+            }
             if (layer == ChunkSectionLayer.CUTOUT) {
                 this.opaqueVC.setDefaultMeta(this.opaqueVC.getDefaultMeta()|1);//set discard
             } else {
                 this.opaqueVC.setDefaultMeta(this.opaqueVC.getDefaultMeta()&~1);//remove discard
             }
-            return this.opaqueVC;
+            this.opaqueVC.quad(quad, x, y, z);
         }, state, state.getFluidState());
         this.translucentVC.setDefaultMeta(0);//Reset default meta
         this.opaqueVC.setDefaultMeta(0);//Reset default meta

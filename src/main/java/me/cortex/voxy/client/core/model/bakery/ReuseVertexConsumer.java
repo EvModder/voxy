@@ -125,6 +125,16 @@ public final class ReuseVertexConsumer implements VertexConsumer {
         return this;
     }
 
+    //Fluid quads have no material. Keep the caller's metadata.
+    public ReuseVertexConsumer quad(BakedQuad quad, float x, float y, float z) {
+        for (int i = 0; i < 4; i++) {
+            var pos = quad.position(i);
+            long puv = quad.packedUV(i);
+            this.addVertex(x + pos.x(), y + pos.y(), z + pos.z()).setUv(UVPair.unpackU(puv), UVPair.unpackV(puv));
+        }
+        return this;
+    }
+
     // A quad emitted through the Fabric renderer API, as mods that change models per position do
     public ReuseVertexConsumer quad(QuadView quad, TextureAtlasSprite sprite, boolean forceSolid) {
         int meta = 0;

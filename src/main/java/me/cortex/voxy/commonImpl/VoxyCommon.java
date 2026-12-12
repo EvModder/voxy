@@ -44,7 +44,7 @@ public class VoxyCommon implements ModInitializer {
 
     @Override
     public void onInitialize() {
-
+        WorldIdentifier.trackHostedServer();
     }
 
     public interface IInstanceFactory {VoxyInstance create();}

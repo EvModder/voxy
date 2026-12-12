@@ -5,6 +5,9 @@ accessible field net/minecraft/client/multiplayer/ClientChunkCache$Storage chunk
 accessible class com/mojang/renderpearl/backend/opengl/GlDebug$LogEntry
 
 accessible class com/mojang/renderpearl/backend/opengl/GlRenderPass
+accessible class com/mojang/renderpearl/backend/opengl/GlTexture
+accessible class com/mojang/renderpearl/backend/opengl/GlDevice
+accessible field com/mojang/renderpearl/frontend/FrontendGpuDevice backend Lcom/mojang/renderpearl/backend/api/GpuDeviceBackend;
 
 accessible field com/mojang/renderpearl/backend/opengl/GlBuffer handle I
 accessible field net/minecraft/client/renderer/texture/TextureAtlas maxMipLevel I

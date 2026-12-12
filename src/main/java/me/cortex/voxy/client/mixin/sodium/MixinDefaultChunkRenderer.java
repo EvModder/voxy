@@ -1,9 +1,7 @@
 package me.cortex.voxy.client.mixin.sodium;
 
-import com.mojang.renderpearl.api.buffers.GpuBuffer;
-import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
+import com.llamalad7.mixinextras.sugar.Local;
 import com.mojang.renderpearl.backend.opengl.GlTextureView;
-import com.mojang.renderpearl.api.textures.GpuSampler;
 import me.cortex.voxy.client.core.IVoxyRenderSystemHolder;
 import me.cortex.voxy.client.core.rendering.Viewport;
 import me.cortex.voxy.client.core.util.IrisUtil;
@@ -17,9 +15,7 @@ import net.caffeinemc.mods.sodium.client.render.chunk.vertex.format.ChunkVertexT
 import net.caffeinemc.mods.sodium.client.render.viewport.CameraTransform;
 import net.caffeinemc.mods.sodium.client.util.FogParameters;
 import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.Group;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
@@ -42,21 +38,8 @@ public abstract class MixinDefaultChunkRenderer extends ShaderChunkRenderer {
         super(vertexType);
     }
 
-    // Sodium 0.9.3-beta.5 changed end(TerrainRenderPass) to end(). Exactly one of these must apply.
-    @Group(name = "voxy$renderBeforeEnd", min = 1, max = 1)
-    @Inject(method = "render", require = 0, at = @At(value = "INVOKE", target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/ShaderChunkRenderer;end(Lnet/caffeinemc/mods/sodium/client/render/chunk/terrain/TerrainRenderPass;)V", shift = At.Shift.BEFORE))
-    private void voxy$injectRender(ChunkRenderMatrices matrices, ChunkRenderListIterable renderLists, TerrainRenderPass renderPass, CameraTransform camera, FogParameters parameters, boolean indexedRenderingEnabled, com.mojang.renderpearl.api.commands.RenderPass pass, GpuSampler terrainSampler, GpuBufferSlice uniformData, GpuBuffer sectionTimeInfo, net.minecraft.client.renderer.oit.OitStage stage, CallbackInfo ci) {
-        this.doRender(matrices, renderPass, camera, parameters);
-    }
-
-    @Group(name = "voxy$renderBeforeEnd", min = 1, max = 1)
-    @Inject(method = "render", require = 0, at = @At(value = "INVOKE", target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/ShaderChunkRenderer;end()V", shift = At.Shift.BEFORE))
-    private void voxy$injectRenderSodium093(ChunkRenderMatrices matrices, ChunkRenderListIterable renderLists, TerrainRenderPass renderPass, CameraTransform camera, FogParameters parameters, boolean indexedRenderingEnabled, com.mojang.renderpearl.api.commands.RenderPass pass, GpuSampler terrainSampler, GpuBufferSlice uniformData, GpuBuffer sectionTimeInfo, net.minecraft.client.renderer.oit.OitStage stage, CallbackInfo ci) {
-        this.doRender(matrices, renderPass, camera, parameters);
-    }
-
-    @Unique
-    private void doRender(ChunkRenderMatrices matrices, TerrainRenderPass renderPass, CameraTransform camera, FogParameters fogParameters) {
+    @Inject(method = "render", at = @At(value = "INVOKE", target = "Lnet/caffeinemc/mods/sodium/client/render/chunk/ShaderChunkRenderer;end()V", shift = At.Shift.BEFORE))
+    private void voxy$injectRender(CallbackInfo ci, @Local(argsOnly = true) ChunkRenderMatrices matrices, @Local(argsOnly = true) TerrainRenderPass renderPass, @Local(argsOnly = true) CameraTransform camera, @Local(argsOnly = true) FogParameters fogParameters) {
         if (renderPass == DefaultTerrainRenderPasses.CUTOUT) {
             var renderer = IVoxyRenderSystemHolder.getNullable();
             if (renderer != null) {

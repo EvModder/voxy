@@ -121,6 +121,11 @@ public class WorldImporter implements IDataImporter {
             }
 
             @Override
+            public PalettedContainer<Holder<Biome>> recreate(Holder<Biome> value, int count) {
+                return null;
+            }
+
+            @Override
             public PackedData<Holder<Biome>> pack(Strategy<Holder<Biome>> provider) {
                 return null;
             }
