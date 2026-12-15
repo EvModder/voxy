@@ -81,6 +81,7 @@ public final class VkShaderPipeline {
         public boolean depthTest = true, depthWrite = true;
         public int depthCompare = VK_COMPARE_OP_LESS_OR_EQUAL;
         public boolean blend = false;      //standard alpha blend when true
+        public boolean premultipliedBlend = false;
         public boolean colorWrite = true;
         public boolean stencilTestEqual1 = false;//stencil func EQUAL ref=1, keep (LOD terrain masking)
         public boolean stencilWriteAlways1 = false;//stencil ALWAYS -> write stencilWriteRef (depth setup pass)
@@ -149,7 +150,7 @@ public final class VkShaderPipeline {
                     .colorWriteMask(d.colorWrite ? 0xF : 0)
                     .blendEnable(d.blend);
             if (d.blend) {
-                blendAttach.srcColorBlendFactor(VK_BLEND_FACTOR_SRC_ALPHA)
+                blendAttach.srcColorBlendFactor(d.premultipliedBlend ? VK_BLEND_FACTOR_ONE : VK_BLEND_FACTOR_SRC_ALPHA)
                         .dstColorBlendFactor(VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA)
                         .colorBlendOp(VK_BLEND_OP_ADD)
                         .srcAlphaBlendFactor(VK_BLEND_FACTOR_ONE)

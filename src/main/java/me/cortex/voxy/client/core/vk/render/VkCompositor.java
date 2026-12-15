@@ -105,6 +105,7 @@ public class VkCompositor {
         d.depthWrite = true;
         d.depthCompare = VkCmd.closerEqual(this.properties);
         d.blend = true;
+        d.premultipliedBlend = true;
         d.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP;
         d.bindings = List.of(VkShaderPipeline.sampler(0), VkShaderPipeline.ubo(1), VkShaderPipeline.sampler(3));
         this.composite = new VkShaderPipeline(this.ctx, d);
