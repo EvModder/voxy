@@ -75,6 +75,8 @@ public class VkTraversal {
     private final VkShaderPipeline traversal;
 
     private int topNodeCount;
+    private int firstChanged = MAX_QUEUE_SIZE;
+    private int lastChanged = -1;
     private final Int2IntOpenHashMap topNode2idxMapping = new Int2IntOpenHashMap();
     private final int[] idx2topNodeMapping = new int[MAX_QUEUE_SIZE];
 
@@ -130,11 +132,10 @@ public class VkTraversal {
         if (this.topNodeCount > this.topNodeIds.size() / 4) {
             throw new IllegalStateException("Top level node count greater than capacity");
         }
-        vkCmdFillBuffer(this.ctx.cmd(), this.topNodeIds.buffer, aid * 4L, 4, id);
         if (this.topNode2idxMapping.put(id, aid) != -1) {
             throw new IllegalStateException();
         }
-        this.idx2topNodeMapping[aid] = id;
+        this.setTopNode(aid, id);
     }
 
     private void remTLN(int id) {
@@ -143,9 +144,14 @@ public class VkTraversal {
         if (idx == -1) throw new IllegalStateException();
         if (idx == this.topNodeCount) return;
         int endTLNId = this.idx2topNodeMapping[this.topNodeCount];
-        this.idx2topNodeMapping[idx] = endTLNId;
         if (this.topNode2idxMapping.put(endTLNId, idx) == -1) throw new IllegalStateException();
-        vkCmdFillBuffer(this.ctx.cmd(), this.topNodeIds.buffer, idx * 4L, 4, endTLNId);
+        this.setTopNode(idx, endTLNId);
+    }
+
+    private void setTopNode(int index, int id) {
+        this.idx2topNodeMapping[index] = id;
+        this.firstChanged = Math.min(this.firstChanged, index);
+        this.lastChanged = Math.max(this.lastChanged, index);
     }
 
     private void uploadUniform(Viewport<?> viewport, VkViewport vkViewport) {
@@ -175,6 +181,13 @@ public class VkTraversal {
     }
 
     public void doTraversal(VkViewport viewport) {
+        int count = Math.min(this.topNodeCount, this.lastChanged + 1) - this.firstChanged;
+        if (count > 0) {
+            long ptr = this.uploadStream.upload(this.topNodeIds, this.firstChanged * 4L, count * 4L);
+            MemoryUtil.memIntBuffer(ptr, count).put(this.idx2topNodeMapping, this.firstChanged, count);
+        }
+        this.firstChanged = MAX_QUEUE_SIZE;
+        this.lastChanged = -1;
         this.uploadUniform(viewport, viewport);
         var cmd = this.ctx.cmd();
 
@@ -195,14 +208,9 @@ public class VkTraversal {
                 MemoryUtil.memPutInt(ptr + (i * 16L) + 8, 1);
                 MemoryUtil.memPutInt(ptr + (i * 16L) + 12, 0);
             }
+            //The upload barrier also covers the earlier counter fill.
             this.uploadStream.commit();
         }
-        //The upload commit just issued a scoped TRANSFER -> COMPUTE/VERTEX/etc
-        // barrier; this one orders the queueMetaBuffer upload + the
-        // indirectLookupBuffer vkCmdFillBuffer (TRANSFER writes) ahead of the
-        // traversal compute reads. Scoped to TRANSFER -> COMPUTE.
-        this.ctx.barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
-                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_INDIRECT_COMMAND_READ_BIT);
 
         this.traversal.bind(cmd);
         for (int iter = 0; iter < MAX_ITERATIONS; iter++) {
