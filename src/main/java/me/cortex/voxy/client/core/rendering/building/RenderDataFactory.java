@@ -52,6 +52,8 @@ public class RenderDataFactory {
     private final MemoryBuffer quadBuffer = new MemoryBuffer(8*(8*MAX_QUADS_PER_BUFFER));//6 faces + dual direction + translucents
     private final long quadBufferPtr = this.quadBuffer.address;
     private final int[] quadCounters = new int[8];
+    private int internalQuads;
+    private boolean orderGlass;
     private int droppedQuads = 0;
 
 
@@ -166,7 +168,11 @@ public class RenderDataFactory {
                 RenderDataFactory.this.droppedQuads++;
                 return;
             }
-            long bufferOffset = (RenderDataFactory.this.quadCounters[bufferIdx]++)*8L + bufferIdx*8L*(long)MAX_QUADS_PER_BUFFER;
+            int index = RenderDataFactory.this.quadCounters[bufferIdx]++;
+            if (bufferIdx == 0 && orderGlass) {
+                index = (auxData & INTERNAL_FACE) != 0 ? MAX_QUADS_PER_BUFFER - 1 - internalQuads++ : index - internalQuads;
+            }
+            long bufferOffset = (index + bufferIdx*MAX_QUADS_PER_BUFFER)*8L;
             MemoryUtil.memPutLong(RenderDataFactory.this.quadBufferPtr + bufferOffset, quad);
 
 
@@ -430,6 +436,16 @@ public class RenderDataFactory {
 
     private static final long LM = (0xFFL<<55);
 
+    private static final int INTERNAL_FACE = 1<<9;//Scratch bit above the six connected-texture bits
+
+    private int internalFace(long meta, long neighborMeta) {
+        if (!this.orderGlass) return 0;
+        long both = meta & neighborMeta;
+        return ModelQueries.isTranslucent(both) && ModelQueries.cullsSame(both)
+                && !ModelQueries.containsFluid(meta | neighborMeta) && !ModelQueries.isFluid(meta | neighborMeta)
+                ? INTERNAL_FACE : 0;
+    }
+
     private static boolean shouldMeshNonOpaqueBlockFace(int face, long quad, long meta, long neighborQuad, long neighborMeta) {
         if (((quad^neighborQuad)&(0xFFFFL<<26))==0 && (DISABLE_CULL_SAME_OCCLUDES || ModelQueries.cullsSame(meta))) return false;//This is a hack, if the neigbor and this are the same, dont mesh the face// TODO: FIXME
         if (!ModelQueries.faceExists(meta, face)) return false;//Dont mesh if no face
@@ -438,10 +454,10 @@ public class RenderDataFactory {
         return true;
     }
 
-    private static void meshNonOpaqueFace(int face, long quad, long meta, long neighborQuad, long neighborMeta, Mesher mesher) {
+    private void meshNonOpaqueFace(int face, long quad, long meta, long neighborQuad, long neighborMeta, Mesher mesher) {
         if (shouldMeshNonOpaqueBlockFace(face, quad, meta, neighborQuad, neighborMeta)) {
             mesher.putNext(applyQuadLight(
-                    (long) (face&1) |
+                    (long) (face&1) | internalFace(meta, neighborMeta) |
                     (quad&~LM) |
                     ((ModelQueries.faceUsesSelfLighting(meta, face)?quad:neighborQuad) & LM),
                     meta));
@@ -875,6 +891,7 @@ public class RenderDataFactory {
                         long Am = this.sectionData[idx * 2 + 1];
 
                         boolean fail = false;
+                        long outsideMeta = 0;
                         //Check and test if can cull W.R.T neighbor
                         if (Mapper.getBlockId(neighborId) != 0) {//Not air
                             int modelId = this.modelMan.getModelId(Mapper.getBlockId(neighborId));
@@ -885,6 +902,7 @@ public class RenderDataFactory {
                                 fail = true;
                             } else {
                                 long meta = this.modelMan.getModelMetadataFromClientId(modelId);
+                                outsideMeta = meta;
 
                                 if (ModelQueries.faceOccludes(meta, (axis << 1) | (1 - side))) {
                                     fail = true;
@@ -910,7 +928,7 @@ public class RenderDataFactory {
                         //TODO: LIGHTING
                         if (ModelQueries.faceExists(Am, (axis<<1)|1) && ((side==1&&!fail) || (side==0&&!failB))) {
                             this.blockMesher.putNext(applyQuadLight(
-                                    (long) (false ? 0L : 1L) |
+                                    1L | internalFace(Am, side==1 ? outsideMeta : nB) |
                                     A |
                                     0,//((ModelQueries.faceUsesSelfLighting(B, (axis<<1)|1)?A:) & (0xFFL << 55))//TODO:THIS
                                     Am)
@@ -921,7 +939,7 @@ public class RenderDataFactory {
 
                         if (ModelQueries.faceExists(Am, (axis<<1)|0) && ((side==0&&!fail) || (side==1&&!failB))) {
                             this.seondaryblockMesher.putNext(applyQuadLight(
-                                    (long) (true ? 0L : 1L) |
+                                    internalFace(Am, side==0 ? outsideMeta : nB) |
                                     A |
                                     0,//(((0xFFL) & 0xFF) << 55)//TODO:THIS
                                     Am)
@@ -1595,13 +1613,13 @@ public class RenderDataFactory {
 
 
 
-    private static void dualMeshNonOpaqueOuterX(int side, long quad, long meta, int neighborAId, int neighborLight, long neighborAMeta, long neighborBQuad, long neighborBMeta, Mesher ma, Mesher mb) {
+    private void dualMeshNonOpaqueOuterX(int side, long quad, long meta, int neighborAId, int neighborLight, long neighborAMeta, long neighborBQuad, long neighborBMeta, Mesher ma, Mesher mb) {
         //side == 0 if is on 0 side and 1 if on 31 side
 
         //TODO: Check (neighborAId!=0) && works oki
         if ((neighborAId==0 && ModelQueries.faceExists(meta, ((2<<1)|0)^side))||(neighborAId!=0&&shouldMeshNonOpaqueBlockFace(((2<<1)|0)^side, quad, meta, ((long)neighborAId)<<26, neighborAMeta))) {
             ma.putNext(applyQuadLight(
-                    ((long)side)|
+                    ((long)side) | internalFace(meta, neighborAMeta) |
                     (quad&~LM) |
                     (ModelQueries.faceUsesSelfLighting(meta, ((2<<1)|0)^side)?quad:(((long)neighborLight)<<55)),
                     meta
@@ -1613,7 +1631,7 @@ public class RenderDataFactory {
 
         if (shouldMeshNonOpaqueBlockFace(((2<<1)|1)^side, quad, meta, neighborBQuad, neighborBMeta)) {
             mb.putNext(applyQuadLight(
-                    ((long)(side^1))|
+                    ((long)(side^1)) | internalFace(meta, neighborBMeta) |
                     (quad&~LM) |
                     ((ModelQueries.faceUsesSelfLighting(meta, ((2<<1)|1)^side)?quad:neighborBQuad)&(0xFFL<<55)),
                     meta
@@ -1800,6 +1818,8 @@ public class RenderDataFactory {
         this.maxZ = Integer.MIN_VALUE;
 
         Arrays.fill(this.quadCounters,0);
+        this.internalQuads = 0;
+        this.orderGlass = section.lvl == 0;
         this.droppedQuads = 0;
         Arrays.fill(this.opaqueMasks, 0);
         Arrays.fill(this.nonOpaqueMasks, 0);
@@ -1861,17 +1881,7 @@ public class RenderDataFactory {
         }
 
         int[] offsets = new int[8];
-        var buff = new MemoryBuffer(this.quadCount * 8L);
-        long ptr = buff.address;
-        int coff = 0;
-        for (int buffer = 0; buffer < 8; buffer++) {// translucent, double sided quads, 6 faces
-            offsets[buffer] = coff;
-            int size = this.quadCounters[buffer];
-            UnsafeUtil.memcpy(this.quadBufferPtr + (buffer*(8L*MAX_QUADS_PER_BUFFER)), ptr + coff*8L, (size* 8L));
-            coff += size;
-        }
-
-
+        var buff = this.copyQuads(offsets);
 
         int aabb = 0;
         aabb |= this.minX;
@@ -1893,6 +1903,25 @@ public class RenderDataFactory {
         }
 
         return new BuiltSection(section.key, section.getNonEmptyChildren(), aabb, buff, offsets, occupancy);
+    }
+
+    MemoryBuffer copyQuads(int[] offsets) {
+        var buff = new MemoryBuffer(this.quadCount * 8L);
+        //Read the tail backwards: outer glass writes depth and would hide these faces.
+        for (int i = 0; i < this.internalQuads; i++) {
+            MemoryUtil.memPutLong(buff.address + i*8L, MemoryUtil.memGetLong(this.quadBufferPtr + (MAX_QUADS_PER_BUFFER-1-i)*8L));
+        }
+        int coff = 0;
+        for (int buffer = 0; buffer < 8; buffer++) {// translucent, double sided quads, 6 faces
+            offsets[buffer] = coff;
+            int skip = buffer == 0 ? this.internalQuads : 0;
+            int size = this.quadCounters[buffer] - skip;
+            if (size != 0) {
+                UnsafeUtil.memcpy(this.quadBufferPtr + buffer*8L*MAX_QUADS_PER_BUFFER, buff.address + (coff+skip)*8L, size*8L);
+            }
+            coff += this.quadCounters[buffer];
+        }
+        return buff;
     }
 
     public void free() {
