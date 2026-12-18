@@ -24,7 +24,8 @@ public class IrisUtil {
     public static CapturedViewportParameters CAPTURED_VIEWPORT_PARAMETERS;
 
     public static final boolean IRIS_INSTALLED = FabricLoader.getInstance().isModLoaded("iris");
-    public static final boolean SHADER_SUPPORT = true;//System.getProperty("voxy.enableExperimentalIrisPipeline", "false").equalsIgnoreCase("true");
+    //Voxy's shader pack pipeline only fits Iris before 1.12; on newer Iris the two coexist without it
+    public static final boolean SHADER_SUPPORT = IRIS_INSTALLED && me.cortex.voxy.common.MixinConfig.isLegacyIris();
 
 
     private static boolean irisShadowActive0() {
