@@ -185,20 +185,28 @@ public class NodeManager {
 
     //False leaves ownership with the caller so allocation failures can be retried.
     public boolean processGeometryResult(BuiltSection sectionResult) {
+        return this.processGeometryResult(sectionResult, false) >= 0;
+    }
+
+    static final int RESERVED_FOR_EVICTION = -1;
+
+    //Bytes uploaded, or negative if the caller still owns the mesh.
+    long processGeometryResult(BuiltSection sectionResult, boolean reserveForEviction) {
         long pos = sectionResult.position;
         int nodeId = this.activeSectionMap.get(pos);
         if (nodeId == -1) {
             //Logger.warn("Got geometry update for pos " + WorldEngine.pprintPos(pos) + " but it was not in active map, discarding!");
             sectionResult.free();
-            return true;
+            return 0;
         }
 
         if ((nodeId&NODE_TYPE_MSK)==NODE_TYPE_REQUEST) {
+            if (reserveForEviction && !sectionResult.isEmpty()) return RESERVED_FOR_EVICTION;
             //For a request
             if ((nodeId&REQUEST_TYPE_MSK)==REQUEST_TYPE_SINGLE) {
                 var request = this.singleRequests.get(nodeId&NODE_ID_MSK);
                 int mesh = this.uploadReplaceSection(request.getMesh(), sectionResult);
-                if (mesh == IGeometryManager.OUT_OF_CAPACITY) return false;
+                if (mesh == IGeometryManager.OUT_OF_CAPACITY) return IGeometryManager.OUT_OF_CAPACITY;
                 request.setMesh(mesh);
 
                 //sectionResult has a cheeky childExistence field that we can use to set the request too, this is just
@@ -216,7 +224,7 @@ public class NodeManager {
                 var request = this.childRequests.get(nodeId&NODE_ID_MSK);
                 int childId = getChildIdx(pos);
                 int mesh = this.uploadReplaceSection(request.getChildMesh(childId), sectionResult);
-                if (mesh == IGeometryManager.OUT_OF_CAPACITY) return false;
+                if (mesh == IGeometryManager.OUT_OF_CAPACITY) return IGeometryManager.OUT_OF_CAPACITY;
                 request.setChildMesh(childId, mesh);
                 if (!request.hasChildChildExistence(childId)) {
                     request.setChildChildExistence(childId, sectionResult.childExistence);
@@ -239,11 +247,13 @@ public class NodeManager {
                 }
                 //A completed build can arrive after eviction or after the section leaves the watched area.
                 sectionResult.free();
-                return true;
+                return 0;
             }
 
+            //Evicting children requires a resident parent mesh.
+            if (reserveForEviction && !sectionResult.isEmpty() && this.nodeData.getNodeGeometry(nodeId) != NULL_GEOMETRY_ID) return RESERVED_FOR_EVICTION;
             int change = this.updateNodeGeometry(nodeId, sectionResult);
-            if (change == IGeometryManager.OUT_OF_CAPACITY) return false;
+            if (change == IGeometryManager.OUT_OF_CAPACITY) return IGeometryManager.OUT_OF_CAPACITY;
             //Unmark geometry inflight only after the update was accepted.
             this.nodeData.unmarkNodeGeometryInFlight(nodeId);
             // Just doing a geometry update
@@ -253,7 +263,7 @@ public class NodeManager {
         } else {
             throw new IllegalStateException();
         }
-        return true;
+        return sectionResult.isEmpty() ? 0 : sectionResult.geometryBuffer.size;
     }
 
     private void removeGeometryCached(long pos, int id) {

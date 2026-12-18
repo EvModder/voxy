@@ -10,8 +10,8 @@ import java.util.Random;
 public class RingTracker {
     //TODO: replace with custom map that removes elements if its mapped to 0
     private final Long2ByteOpenHashMap operations = new Long2ByteOpenHashMap(1<<13);
-    private final int[] boundDist;
-    private final int radius;
+    private int[] boundDist;
+    private int radius;
     private int centerX;
     private int centerZ;
 
@@ -52,6 +52,32 @@ public class RingTracker {
 
     public void unload() {
         this.fillRing(false);
+    }
+
+    public boolean hasPendingOperations() {
+        return !this.operations.isEmpty();
+    }
+
+    public void resize(int radius) {
+        if (radius == this.radius) return;
+        int[] bounds = generateBoundingHalfCircleDistance(radius);
+        int outer = Math.max(radius, this.radius);
+        byte delta = (byte) (radius > this.radius ? 1 : -1);
+        for (int dx = -outer; dx <= outer; dx++) {
+            int before = Math.abs(dx) <= this.radius ? this.boundDist[dx + this.radius] : -1;
+            int after = Math.abs(dx) <= radius ? bounds[dx + radius] : -1;
+            int x = this.centerX + dx;
+            for (int dz = Math.min(before, after) + 1; dz <= Math.max(before, after); dz++) {
+                this.queueResize(x, this.centerZ + dz, delta);
+                if (dz != 0) this.queueResize(x, this.centerZ - dz, delta);
+            }
+        }
+        this.radius = radius;
+        this.boundDist = bounds;
+    }
+
+    private void queueResize(int x, int z, byte delta) {
+        if (this.operations.addTo(pack(x, z), delta) == delta) throw new IllegalStateException();
     }
 
     //Moves the center from old to new and updates the operations map

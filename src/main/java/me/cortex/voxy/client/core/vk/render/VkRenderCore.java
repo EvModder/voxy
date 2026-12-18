@@ -224,6 +224,10 @@ public class VkRenderCore {
 
             //7. dynamic CPU work (uploads recycled, model baking, render distance tracking)
             this.uploadStream.tick();
+            long capacity = this.nodeManager.getGeometryCapacity();
+            long free = capacity - this.nodeManager.getUsedGeometryCapacity();
+            this.renderDistanceTracker.updateGeometryPressure(this.nodeManager.getDeferredGeometryCount(),
+                    free > capacity / 4, System.nanoTime());
             this.renderDistanceTracker.setCenterAndProcess(viewport.cameraX, viewport.cameraZ);
             this.modelService.tick();
         } finally {

@@ -39,6 +39,7 @@ public class VkNodeCleaner implements INodeCleaner {
     public final VkBuffer visibilityBuffer;
     private final VkBuffer outputBuffer;
     int visibilityId = 0;
+    private boolean awaitingRemovalBatch;
 
     public VkNodeCleaner(VkFrameCtx ctx, VkUploadStream up, VkDownloadStream down, AsyncNodeManager nodeManager) {
         this.ctx = ctx;
@@ -85,7 +86,7 @@ public class VkNodeCleaner implements INodeCleaner {
     public void tick(IDeviceBuffer nodeDataBufferIn) {
         var nodeDataBuffer = (VkBuffer) nodeDataBufferIn;
         this.visibilityId++;
-        if (this.shouldCleanGeometry()) {
+        if (!this.awaitingRemovalBatch && this.shouldCleanGeometry()) {
             this.outputBuffer.fill(this.nodeManager.maxNodeCount - 2);
             var cmd = this.ctx.cmd();
 
@@ -115,8 +116,11 @@ public class VkNodeCleaner implements INodeCleaner {
             //resultTransformer -> download copy: compute -> transfer.
             this.ctx.computeToTransferBarrier();
 
-            this.downloadStream.download(this.outputBuffer, 4L * OUTPUT_COUNT, 8L * OUTPUT_COUNT,
-                    buffer -> this.nodeManager.submitRemoveBatch(buffer.copy()));
+            this.downloadStream.download(this.outputBuffer, 4L * OUTPUT_COUNT, 8L * OUTPUT_COUNT, buffer -> {
+                this.awaitingRemovalBatch = false;
+                this.nodeManager.submitRemoveBatch(buffer.copy());
+            });
+            this.awaitingRemovalBatch = true;
         }
     }
 

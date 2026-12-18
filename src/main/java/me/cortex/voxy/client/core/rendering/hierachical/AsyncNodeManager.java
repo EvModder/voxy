@@ -3,6 +3,7 @@ package me.cortex.voxy.client.core.rendering.hierachical;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntConsumer;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import me.cortex.voxy.client.TimingStatistics;
 import me.cortex.voxy.client.core.gl.GlBuffer;
@@ -29,7 +30,6 @@ import org.lwjgl.system.MemoryUtil;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.VarHandle;
 import java.util.List;
-import java.util.LinkedHashMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.LockSupport;
@@ -249,12 +249,10 @@ public class AsyncNodeManager {
         } while (true);
 
 
-        //Limit uploading as well as by geometry capacity being available
-        // must have 50 mb of free geometry space to upload
-
-        //Limit to X geometry for each loop run to try smooth things more
+        final long uploadBudget = 1_000L << 10;
+        long freshBudget = this.deferredGeometry.isEmpty() ? uploadBudget : uploadBudget / 2;
         long estimatedGeometryUploadAmount = 0;
-        for (int limit = 0; limit < 300 && ((this.geometryCapacity-this.geometryManager.getGeometryUsedBytes())>50_000_000L) && estimatedGeometryUploadAmount<1_000L<<10; limit++) {
+        for (int limit = 0; limit < 300 && estimatedGeometryUploadAmount < freshBudget; limit++) {
             var job = this.geometryUpdateQueue.poll();
             if (job == null)
                 break;
@@ -263,15 +261,14 @@ public class AsyncNodeManager {
                 superseded.free();
                 workDone++;
             }
-            if (this.manager.processGeometryResult(job)) {
+            long bytes = this.manager.processGeometryResult(job, this.lowGeometrySpace());
+            if (bytes >= 0) {
                 workDone++;
+                estimatedGeometryUploadAmount += bytes;
             } else {
                 //Keep only the newest mesh per position. Other uploads must still progress:
                 //the cleaner may need a parent mesh before it can evict its children.
                 this.deferredGeometry.put(job.position, job);
-            }
-            if (job.geometryBuffer!=null) {
-                estimatedGeometryUploadAmount += job.geometryBuffer.size;
             }
         }
 
@@ -321,18 +318,21 @@ public class AsyncNodeManager {
             job.free();
         } while (true);
 
-        int retryCount = Math.min(8, this.deferredGeometry.size());
-        for (int limit = 0; limit < retryCount; limit++) {
-            var entry = this.deferredGeometry.pollFirstEntry();
-            var mesh = entry.getValue();
-            if (this.manager.processGeometryResult(mesh)) {
+        //Only allocator calls count against the eight retries.
+        int retryCount = Math.min(300, this.deferredGeometry.size());
+        int attempts = 0;
+        for (int i = 0; i < retryCount && attempts < 8 && (attempts == 0 || estimatedGeometryUploadAmount < uploadBudget); i++) {
+            var mesh = this.deferredGeometry.removeFirst();
+            long bytes = this.manager.processGeometryResult(mesh, this.lowGeometrySpace());
+            if (bytes != 0 && bytes != NodeManager.RESERVED_FOR_EVICTION) attempts++;
+            if (bytes >= 0) {
                 workDone++;
+                estimatedGeometryUploadAmount += bytes;
             } else {
-                this.deferredGeometry.putLast(entry.getKey(), mesh);
+                this.deferredGeometry.put(mesh.position, mesh);
             }
         }
-        this.geometryAllocationBlocked = !this.deferredGeometry.isEmpty();
-        if (this.geometryAllocationBlocked) LockSupport.parkNanos(10_000_000L);
+        this.deferredGeometryCount = this.deferredGeometry.size();
         if (this.workCounter.addAndGet(-workDone) < 0) {
             try {
                 Thread.sleep(1000);
@@ -346,8 +346,8 @@ public class AsyncNodeManager {
             }
         }
 
-        if (workDone == 0) {//Nothing happened, which is odd, but just return
-            //Should probably log that nothing happened, at least once
+        if (workDone == 0) {
+            if (this.deferredGeometryCount != 0) LockSupport.parkNanos(10_000_000L);
             return;
         }
         //=====================
@@ -600,11 +600,18 @@ public class AsyncNodeManager {
     }
 
     private long usedGeometryAmount = 0;
-    private volatile boolean geometryAllocationBlocked;
-    private final LinkedHashMap<Long, BuiltSection> deferredGeometry = new LinkedHashMap<>();
+    private volatile int deferredGeometryCount;
+    private final Long2ObjectLinkedOpenHashMap<BuiltSection> deferredGeometry = new Long2ObjectLinkedOpenHashMap<>();
+
+    private boolean lowGeometrySpace() {
+        return this.geometryCapacity - this.geometryManager.getGeometryUsedBytes() <= 50_000_000L;
+    }
 
     public boolean isGeometryAllocationBlocked() {
-        return this.geometryAllocationBlocked;
+        return this.deferredGeometryCount != 0;
+    }
+    public int getDeferredGeometryCount() {
+        return this.deferredGeometryCount;
     }
     public long getUsedGeometryCapacity() {
         return this.usedGeometryAmount;
