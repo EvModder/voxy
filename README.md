@@ -6,6 +6,7 @@ A fork of [MCRcortex/voxy](https://github.com/MCRcortex/voxy) for Minecraft 26.2
 
 - Adds a native Vulkan renderer that uses Minecraft's Vulkan device and command stream.
 - Supports Vulkan on macOS through MoltenVK (preserves the existing OpenGL fallback).
+- Runs alongside Iris 1.12+ without applying shader packs to LoD terrain.
 - Prevents pending Vulkan readbacks from running after their consumers shut down.
 - Bounds GPU-generated draw commands to their allocated buffer regions.
 - Prevents partial-height block faces from incorrectly occluding adjacent terrain.
