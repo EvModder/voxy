@@ -15,19 +15,17 @@ import me.cortex.voxy.common.world.WorldEngine;
 import me.cortex.voxy.common.world.WorldUpdater;
 import net.minecraft.SharedConstants;
 import net.minecraft.core.Holder;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.NbtIo;
 import net.minecraft.nbt.NbtOps;
-import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.util.datafix.DataFixers;
 import net.minecraft.util.datafix.fixes.References;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
-import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.*;
 import net.minecraft.world.level.chunk.status.ChunkStatus;
+import net.minecraft.world.level.chunk.storage.SerializableChunkData;
 import net.minecraft.world.level.chunk.storage.RegionFileVersion;
 import org.apache.commons.compress.archivers.zip.ZipArchiveEntry;
 import org.apache.commons.compress.archivers.zip.ZipFile;
@@ -46,8 +44,6 @@ import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
-import java.util.function.Consumer;
-import java.util.function.Predicate;
 
 public class WorldImporter implements IDataImporter {
     private final WorldEngine world;
@@ -67,71 +63,8 @@ public class WorldImporter implements IDataImporter {
         this.world = worldEngine;
         this.service = sm.createService(()->new Pair<>(()->this.jobQueue.poll().run(), ()->{}), 3, "World importer", runChecker);
 
-        var biomeRegistry = mcWorld.registryAccess().lookupOrThrow(Registries.BIOME);
-        var defaultBiome = biomeRegistry.getOrThrow(Biomes.PLAINS);
-        this.defaultBiomeProvider = new PalettedContainerRO<>() {
-            @Override
-            public Holder<Biome> get(int x, int y, int z) {
-                return defaultBiome;
-            }
-
-            @Override
-            public void getAll(Consumer<Holder<Biome>> action) {
-                action.accept(defaultBiome);
-            }
-
-            @Override
-            public void write(FriendlyByteBuf buf) {
-
-            }
-
-            @Override
-            public int getSerializedSize() {
-                return 0;
-            }
-
-            @Override
-            public int bitsPerEntry() {
-                return 0;
-            }
-
-            @Override
-            public boolean maybeHas(Predicate<Holder<Biome>> predicate) {
-                return predicate.test(defaultBiome);
-            }
-
-            @Override
-            public void forEachInPalette(Consumer<Holder<Biome>> consumer) {
-                consumer.accept(defaultBiome);
-            }
-
-            @Override
-            public void count(PalettedContainer.CountConsumer<Holder<Biome>> counter) {
-                counter.accept(defaultBiome, 1);
-            }
-
-            @Override
-            public PalettedContainer<Holder<Biome>> copy() {
-                return null;
-            }
-
-            @Override
-            public PalettedContainer<Holder<Biome>> recreate() {
-                return null;
-            }
-
-            @Override
-            public PalettedContainer<Holder<Biome>> recreate(Holder<Biome> value, int count) {
-                return null;
-            }
-
-            @Override
-            public PackedData<Holder<Biome>> pack(Strategy<Holder<Biome>> provider) {
-                return null;
-            }
-        };
-
         var factory = PalettedContainerFactory.create(mcWorld.registryAccess());
+        this.defaultBiomeProvider = factory.createForBiomes();
         this.biomeCodec = factory.biomeContainerCodec();
         this.blockStateCodec = factory.blockStatesContainerCodec();
     }
@@ -476,16 +409,9 @@ public class WorldImporter implements IDataImporter {
             }
         }
 
-
-        if (!chunk.contains("Status")) {
-            //Its not real so decrement the chunk
-            this.totalChunks.decrementAndGet();
-            return;
-        }
-
-        //Dont process non full chunk sections
-        var status = ChunkStatus.byName(chunk.getStringOr("Status", null));
-        if (status != ChunkStatus.FULL && status != ChunkStatus.EMPTY) {//We also import empty since they are from data upgrade
+        // Upgraded chunks can also be marked empty or noise_biomes.
+        var status = chunk.read(SerializableChunkData.STATUS_TAG, ChunkStatus.CODEC).orElse(null);
+        if (status != ChunkStatus.FULL && status != ChunkStatus.EMPTY && status != ChunkStatus.NOISE_BIOMES) {
             this.totalChunks.decrementAndGet();
             return;
         }
