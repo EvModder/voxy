@@ -310,12 +310,18 @@ public class VoxyRenderSystem {
         for (int i = 0; i < oldBufferBindings.length; i++) {
             oldBufferBindings[i] = glGetIntegeri(GL_SHADER_STORAGE_BUFFER_BINDING, i);
         }
+        int prevVAO = glGetInteger(GL_VERTEX_ARRAY_BINDING);
+        int prevProg = glGetInteger(GL_CURRENT_PROGRAM);
 
         var state = glState();
         state._enableDepthTest();
         state._depthFunc(this.properties.closerEqualDepthCompare());
         state._depthMask(true);
         state._disablePolygonOffset();
+        state._disableBlend(0);
+        state._blendEquationSeparate(GL_FUNC_ADD, GL_FUNC_ADD);
+        state._blendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
+        state._disableScissorTest();
 
         int oldFB = GL11.glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING);
 
@@ -387,12 +393,12 @@ public class VoxyRenderSystem {
         glViewport(dims[0], dims[1], dims[2], dims[3]);
 
         {//Reset state manager stuffs
-            glUseProgram(0);
+            glUseProgram(prevProg);
             state._enableDepthTest();
             glEnable(GL_DEPTH_TEST);
             glDisable(GL_STENCIL_TEST);
 
-            glBindVertexArray(0);//Clear binding
+            glBindVertexArray(prevVAO);
 
             state._activeTexture(GlConst.GL_TEXTURE1);
             for (int i = 0; i < 12; i++) {
