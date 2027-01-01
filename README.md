@@ -1,6 +1,6 @@
 # Voxy
 
-A fork of [MCRcortex/voxy](https://github.com/MCRcortex/voxy) for Minecraft 26.2.
+A fork of [MCRcortex/voxy](https://github.com/MCRcortex/voxy) for Minecraft 26.4.
 
 ## Changes from upstream
 
